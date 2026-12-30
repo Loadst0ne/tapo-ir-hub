@@ -58,6 +58,18 @@ const styles = `
   dialog header button{flex:none} dialog h2{min-width:0;overflow-wrap:anywhere}
   #transfer{overflow-wrap:anywhere} #transfer p{margin-top:12px} #transfer ul{padding-left:20px;max-height:25dvh;overflow:auto}
   #existingButtons button{margin:5px 0}
+  #reference{margin-top:20px;padding:8px 16px 16px;border:1px solid var(--line);border-radius:16px;
+    overflow-wrap:anywhere;background:var(--secondary-background-color,#f5f9fa);font-size:15px}
+  #reference p{margin:6px 0 0;font-size:14px}
+  #reference .profile{display:block;font-size:18px;margin:10px 0 3px}
+  #reference select{margin:10px 0 4px;padding:10px;font-weight:600}
+  #reference .source{display:inline-block;font-size:13px;text-decoration:underline;text-underline-offset:3px}
+  #reference .hint{margin:10px 0 0;border-top:1px solid var(--line);padding:10px 0 0}
+  #reference .comparison{display:grid;gap:6px;margin:10px 0;font-size:14px}
+  #reference .pair{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+  #reference .pair span:last-child{text-align:right}
+  #reference .refactions{display:flex;gap:6px;flex-wrap:wrap}
+  #reference .refactions button{flex:auto;font-size:14px;padding:6px 9px;margin-top:10px;background:var(--card)}
   .editor{border-top:1px solid var(--line);padding-top:15px;margin-top:16px}
   .wide{width:100%;margin-top:14px}
   .chip{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
@@ -121,6 +133,10 @@ class TapoIrSetup extends HTMLElement {
     this.generation++;
     if (this.session) this.stop();
     this.resize?.disconnect();
+    this.clearEvidence();
+    this.installing = false;
+    this.library = null;
+    this.matchEnabled = false;
     this.entry = this.session = this.device = this.changes = null;
     this.rows = [];
     this.shadowRoot.replaceChildren();
@@ -160,6 +176,7 @@ class TapoIrSetup extends HTMLElement {
           <div id="fields"></div>
           <p id="status" role="status" aria-live="polite">Checking hub…</p>
           <footer id="actions"></footer>
+          <aside id="reference" aria-label="Remote identification" hidden></aside>
         </section>
       </main>
       <dialog id="transfer" aria-labelledby="transferTitle"></dialog>
@@ -209,6 +226,8 @@ class TapoIrSetup extends HTMLElement {
       this.$("hub").classList.add("ready");
       this.remotes = hub.remotes || [];
       this.hairLoaded = hub.hair_loaded;
+      this.library = hub.reference;
+      this.matchEnabled = !!this.library?.ready;
       this.choose(null);
     } catch (err) {
       if (gen !== this.generation) return;
@@ -217,6 +236,7 @@ class TapoIrSetup extends HTMLElement {
     }
   }
   actions(...buttons) {
+    this.renderLibrary();
     this.$("actions").innerHTML = buttons
       .filter(Boolean)
       .map(
@@ -231,6 +251,7 @@ class TapoIrSetup extends HTMLElement {
       <span>${text(caption || value || "Automatic")}</span><small>Choose</small></button>`;
   }
   choose(remote) {
+    this.clearEvidence();
     this.partial = "";
     this.device = remote
       ? { ...remote, buttons: remote.buttons.map((k) => ({ ...k })) }
@@ -317,7 +338,7 @@ class TapoIrSetup extends HTMLElement {
   }
   next() {
     if (this.phase !== "details") return;
-    if (!this.device.name.trim()) {
+    if (!this.device.name.trim() && !this.matchEnabled) {
       this.notice("Enter a device name.", true);
       this.$("device")?.focus();
       return;
@@ -335,7 +356,7 @@ class TapoIrSetup extends HTMLElement {
     const type = this.rows.length > 1 ? "Buttons" : "Button";
     this.$("fields").innerHTML = `
       <header><div class="flex grow"><b class="badge">${glyph(d.icon || "mdi:remote")}</b>
-        <div class="grow"><strong>${text(d.name)}</strong><br><small>${d.buttons.length} saved · ${this.rows.filter((r) => r.code).length} learned</small></div></div>
+        <div class="grow"><strong>${text(d.name || "Unnamed device")}</strong><br><small>${d.buttons.length} saved · ${this.rows.filter((r) => r.code).length} learned</small></div></div>
         <button id="change" class="plain">Edit device</button></header>
       <div class="drafts">${this.rows
         .map((r, i) =>
@@ -359,6 +380,7 @@ class TapoIrSetup extends HTMLElement {
     this.$("change").onclick = () => this.details();
     this.$("label").oninput = (e) => {
       row.label = e.target.value;
+      row.automatic = false;
       this.notice();
     };
     this.$("buttonIcon").onclick = () =>
@@ -423,7 +445,9 @@ class TapoIrSetup extends HTMLElement {
     this.actions();
   }
   async learn() {
-    if (this.phase !== "edit" || !this.validate(this.index)) return;
+    if (this.phase !== "edit") return;
+    const auto = this.matchEnabled && !this.rows[this.index].label.trim();
+    if (!auto && !this.validate(this.index)) return;
     const gen = this.generation;
     this.session = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
     this.lock("learning");
@@ -434,7 +458,15 @@ class TapoIrSetup extends HTMLElement {
       if (gen !== this.generation) return;
       if (this.phase === "stopping") throw Error("Learning stopped.");
       if (!result.verified || !result.code) throw Error("No usable signal. Try again.");
+      if (auto) {
+        const used = new Set([...this.device.buttons, ...this.rows].map((k) => normalized(k.label)));
+        let n = this.index + 1;
+        while (used.has("button " + n)) n++;
+        this.rows[this.index].label = "Button " + n;
+        this.rows[this.index].automatic = true;
+      }
       this.rows[this.index].code = result.code;
+      this.revealMatch = this.matchEnabled;
       this.edit(this.index);
     } catch (err) {
       if (gen !== this.generation) return;
@@ -465,6 +497,12 @@ class TapoIrSetup extends HTMLElement {
     if (this.phase !== "edit" || !this.rows.every((r, i) => r.code && this.validate(i))) return;
     const gen = this.generation,
       d = this.device;
+    if (!d.id && !d.name.trim()) {
+      this.details();
+      this.notice("Name this device or choose a suggestion. Your learned buttons are still here.");
+      this.$("device").focus();
+      return;
+    }
     this.lock("saving");
     this.notice("Saving and verifying on this hub…");
     const keys = this.rows.map((r) => ({ label: r.label.trim(), code: r.code }));
@@ -503,6 +541,7 @@ class TapoIrSetup extends HTMLElement {
       // Preserve icon choices for confirmed additions. Never retry IR writes automatically.
     }
     this.rows = [];
+    this.clearEvidence();
     this.saved = count;
     await this.saveIcons();
   }
@@ -568,6 +607,374 @@ class TapoIrSetup extends HTMLElement {
     this.actions(["another", "Add another button", true], ["reload", "Choose a device"]);
   }
 
+  clearEvidence() {
+    this.lookup = null;
+    this.revealMatch = false;
+    this.savedSamples = [];
+    this.skipped = 0;
+    this.refError = "";
+    this.reading = null;
+  }
+  async enableLibrary() {
+    if (this.installing) return;
+    const gen = this.generation;
+    this.installing = true;
+    this.renderLibrary();
+    try {
+      const info = await this.call("reference", { action: "install" });
+      if (this.generation !== gen) return;
+      this.library = info;
+      this.matchEnabled = true;
+      this.refError = "";
+    } catch (err) {
+      if (this.generation === gen) this.refError = err.message || "Could not install the reference.";
+    } finally {
+      if (this.generation === gen) {
+        this.installing = false;
+        this.renderLibrary();
+      }
+    }
+  }
+  async checkSaved() {
+    if (!this.device.id || this.reading) return;
+    const token = (this.reading = {});
+    this.refError = "";
+    this.renderLibrary();
+    try {
+      const response = await this.call("reference", {
+        action: "saved",
+        remote_device_id: this.device.id,
+      });
+      if (this.reading !== token) return;
+      this.savedSamples = response.codes;
+      this.skipped = response.omitted;
+      if (!response.codes.length) this.refError = "The hub exposed no readable signals for this remote.";
+      this.lookup = null;
+    } catch (err) {
+      if (this.reading === token) this.refError = err.message || "Unable to read this remote.";
+    } finally {
+      if (this.reading === token) {
+        this.reading = null;
+        this.renderLibrary();
+      }
+    }
+  }
+  async compare(lookup, codes) {
+    try {
+      lookup.result = await this.call("reference", { action: "match", codes });
+    } catch (err) {
+      lookup.error = err.message || "Identification unavailable.";
+    }
+    if (this.lookup === lookup) this.renderLibrary();
+  }
+  renderLibrary() {
+    const box = this.$("reference");
+    if (!box) return;
+    const editing = this.phase === "edit";
+    box.hidden = !this.library || !(editing || this.phase === "details");
+    if (box.hidden) return;
+    if (!editing && box.nextElementSibling !== this.$("status")) this.$("status").before(box);
+    if (editing && box.previousElementSibling !== this.$("actions")) this.$("actions").after(box);
+    const heading = '<div class="flex"><b class="grow">Flipper-IRDB</b>';
+    const field = this.$(editing ? "label" : "device");
+    if (editing)
+      this.shadowRoot.querySelector('label[for="label"]').textContent = this.matchEnabled
+        ? "Button name (optional while learning)"
+        : "Button name";
+    if (field)
+      field.placeholder = this.matchEnabled
+        ? editing
+          ? "Leave blank for a suggestion"
+          : "Name now or after learning"
+        : editing
+          ? "Speed"
+          : "Kitchen fan";
+    if (!this.library.ready) {
+      box.innerHTML =
+        heading +
+        "</div><p>Identify a remote as you learn its buttons. Download once from GitHub (22 MB). Matching stays on this server.</p>" +
+        (this.refError ? '<p class="error">' + text(this.refError) + "</p>" : "") +
+        '<button id="install" class="wide" ' +
+        (this.installing ? "disabled" : "") +
+        ">" +
+        (this.installing ? "Building local index…" : "Enable identification") +
+        "</button>";
+      this.$("install").onclick = () => this.enableLibrary();
+      return;
+    }
+    box.innerHTML =
+      heading +
+      '<button aria-label="Identify this remote" id="toggleMatch" class="plain" aria-pressed="' +
+      this.matchEnabled +
+      '">' +
+      (this.matchEnabled ? "Turn off" : "Turn on") +
+      "</button></div>";
+    this.$("toggleMatch").onclick = () => {
+      this.matchEnabled = !this.matchEnabled;
+      this.clearEvidence();
+      this.renderLibrary();
+    };
+    if (!this.matchEnabled) {
+      box.insertAdjacentHTML("beforeend", "<p>Identification is off for this visit.</p>");
+      return;
+    }
+    const content = document.createElement("div");
+    content.setAttribute("aria-live", "polite");
+    box.append(content);
+    if (this.device.id && this.device.buttons.length) {
+      const check = document.createElement("button");
+      check.className = "wide";
+      check.id = "checkSaved";
+      check.textContent = this.reading
+        ? "Reading saved buttons…"
+        : this.savedSamples.length
+          ? "Exclude saved buttons"
+          : "Compare saved buttons";
+      check.disabled = !!this.reading;
+      check.onclick = () => {
+        if (this.savedSamples.length) {
+          this.clearEvidence();
+          this.renderLibrary();
+        } else this.checkSaved();
+      };
+      box.append(check);
+    }
+    if (this.reading) return;
+    const rows = this.rows.filter((r) => r.code);
+    const codes = [],
+      drafts = [];
+    let budget = 1900000;
+    const include = (sample) => {
+      if (
+        codes.length >= 128 ||
+        !Number.isInteger(sample?.pwm) ||
+        typeof sample.pulse !== "string" ||
+        sample.pulse.length > 40960 ||
+        sample.pulse.length > budget ||
+        !/^[0-9,]+$/.test(sample.pulse)
+      )
+        return false;
+      budget -= sample.pulse.length;
+      codes.push(sample);
+      return true;
+    };
+    for (const row of rows) {
+      try {
+        if (include(JSON.parse(row.code))) drafts.push(row);
+      } catch {
+        /* Unrecognized formats can still be saved on the hub. */
+      }
+    }
+    for (const sample of this.savedSamples) include(sample);
+    const more = this.skipped + rows.length + this.savedSamples.length - codes.length;
+    if (this.refError) content.innerHTML = '<p class="error">' + text(this.refError) + "</p>";
+    if (!codes.length) {
+      this.revealMatch = false;
+      if (more)
+        content.insertAdjacentHTML(
+          "beforeend",
+          "<p>These signals cannot be compared. You can still save manually.</p>",
+        );
+      else if (!this.refError)
+        content.innerHTML =
+          "<p>" +
+          this.library.profiles.toLocaleString() +
+          " local profiles. " +
+          (this.device.id
+            ? "Compare saved buttons or learn new ones."
+            : editing
+              ? "Learn different buttons to narrow the list."
+              : "You can leave the device name blank while learning.") +
+          "</p>";
+      return;
+    }
+    const key = JSON.stringify(codes);
+    if (this.lookup?.key !== key) {
+      this.lookup = { key };
+      this.compare(this.lookup, codes);
+    }
+    if (this.revealMatch && (this.lookup.error || this.lookup.result)) {
+      this.revealMatch = false;
+      requestAnimationFrame(() => {
+        if (this.phase === "edit" && box.isConnected && !box.hidden)
+          box.scrollIntoView({ block: "nearest" });
+      });
+    }
+    if (this.lookup.error) {
+      content.innerHTML =
+        '<p class="error">' +
+        text(this.lookup.error) +
+        '</p><button class="plain" id="retryMatch">Try again</button>';
+      this.$("retryMatch").onclick = () => {
+        this.lookup = null;
+        this.renderLibrary();
+      };
+      return;
+    }
+    const result = this.lookup.result;
+    if (!result) {
+      content.textContent = "Comparing signals…";
+      return;
+    }
+    const { distinct, matched, leaders, candidates, duplicates, ignored, raw, suggestion } = result;
+    const partial = matched < distinct || !!(ignored + more);
+    const badge = !leaders
+      ? "No match"
+      : partial
+        ? "Partial match"
+        : leaders > 1
+          ? "Shared codes"
+          : distinct === 1
+            ? "Possible match"
+            : "Closest match";
+    const notes = [];
+    if (leaders)
+      notes.push(
+        (distinct === 1
+          ? "One signal matched. "
+          : matched + " of " + distinct + " distinct signals matched. ") +
+          (leaders === 1
+            ? "One leading profile."
+            : leaders +
+              " profiles tied" +
+              (leaders > candidates.length ? " · showing " + candidates.length : "") +
+              "."),
+      );
+    else notes.push("No matching profile yet. You can still save manually.");
+    if (duplicates)
+      notes.push(
+        duplicates + " repeated " + (duplicates === 1 ? "signal" : "signals") + " counted once.",
+      );
+    if (ignored + more) notes.push(ignored + more + " skipped.");
+    if (raw) notes.push(raw + " compared by timing.");
+    if (matched < distinct && leaders) notes.push("No profile covers every signal.");
+    const activeRow = drafts.indexOf(this.rows[this.index]);
+    content.innerHTML += '<b class="tag">' + badge + "</b><p>" + text(notes.join(" ")) + "</p>";
+    if (candidates.length) {
+      const selected =
+        candidates.length === 1
+          ? candidates[0]
+          : candidates.find((c) => c.path === this.lookup.selected);
+      if (suggestion)
+        content.insertAdjacentHTML(
+          "beforeend",
+          '<p class="hint">To narrow it down, try <b>' + text(suggestion) + "</b> if available.</p>",
+        );
+      else if (leaders > 1 || distinct < 3)
+        content.insertAdjacentHTML("beforeend", '<p class="hint">Try another distinct button.</p>');
+      if (candidates.length > 1) {
+        const select = document.createElement("select");
+        select.id = "profiles";
+        select.setAttribute("aria-label", "Matching profiles");
+        select.add(new Option("Compare profiles…", "", false, !selected));
+        for (const item of candidates)
+          select.add(new Option(item.name + " · " + item.category, item.path, false, item === selected));
+        select.onchange = () => {
+          this.lookup.selected = select.value;
+          this.renderLibrary();
+          this.$("profiles").focus();
+        };
+        content.append(select);
+      } else
+        content.insertAdjacentHTML(
+          "beforeend",
+          '<strong class="profile">' + text(selected.name) + "</strong>",
+        );
+      if (!selected) return;
+      const label = editing && activeRow >= 0 ? selected.labels[activeRow] : null;
+      const source =
+        "https://github.com/Lucaslhm/Flipper-IRDB/blob/" +
+        encodeURIComponent(this.library.revision) +
+        "/" +
+        selected.path.split("/").map(encodeURIComponent).join("/");
+      const details = document.createElement("div");
+      details.innerHTML =
+        '<a class="source" target="_blank" rel="noopener noreferrer" href="' +
+        text(source) +
+        '">' +
+        text(selected.category) +
+        " · View source ↗</a>" +
+        (label ? "<p>Current button · <b>" + text(label) + "</b></p>" : "");
+      content.append(details);
+      if (drafts.length > 1) {
+        const table = document.createElement("details");
+        table.innerHTML =
+          "<summary>Compare learned buttons (" +
+          drafts.length +
+          ')</summary><div class="comparison">' +
+          drafts
+            .map(
+              (r, i) =>
+                '<div class="pair"><span>' +
+                text(r.label || "Unnamed") +
+                "</span><span>" +
+                text(selected.labels[i] || (selected.hits[i] ? "Multiple names" : "No match")) +
+                "</span></div>",
+            )
+            .join("") +
+          "</div>";
+        table.ontoggle = () => {
+          if (table.open) table.scrollIntoView({ block: "nearest" });
+        };
+        content.append(table);
+      }
+      const actions = document.createElement("div");
+      actions.className = "refactions";
+      const offer = (id, caption, apply) => {
+        const button = document.createElement("button");
+        button.id = id;
+        button.textContent = caption;
+        button.onclick = apply;
+        actions.append(button);
+      };
+      if (!this.device.id && selected.name.length <= 64 && this.device.name !== selected.name)
+        offer("useName", "Use device name", () => {
+          this.device.name = selected.name;
+          if (editing) this.edit(this.index);
+          else this.details();
+        });
+      if (label && label.length <= 64 && this.rows[this.index].label !== label)
+        offer("useLabel", "Use button name", () => {
+          const row = this.rows[this.index];
+          const old = row.label;
+          row.label = label;
+          if (!this.validate(this.index)) {
+            row.label = old;
+            return;
+          }
+          row.automatic = false;
+          this.edit(this.index);
+        });
+      // Only offer bulk naming for untouched, generated placeholders. Respect
+      // existing controls and manual edits, even when their names look generic.
+      const used = new Set([...this.device.buttons, ...this.rows].map((r) => normalized(r.label)));
+      const suggestions = [];
+      drafts.forEach((r, i) => {
+        const title = selected.labels[i];
+        if (!r.automatic || !title || title.length > 64 || used.has(normalized(title))) return;
+        used.add(normalized(title));
+        suggestions.push([r, title]);
+      });
+      if (suggestions.length > 1)
+        offer("useLabels", "Name " + suggestions.length + " unnamed buttons", () => {
+          for (const [r, title] of suggestions) {
+            if (!r.automatic) continue;
+            if (
+              [...this.device.buttons, ...this.rows].some(
+                (k) => normalized(k.label) === normalized(title),
+              )
+            )
+              continue;
+            r.label = title;
+            r.automatic = false;
+          }
+          if (editing) this.edit(this.index);
+          else this.details();
+        });
+      content.append(actions);
+    }
+  }
+
   transferButton() {
     const button = document.createElement("button");
     button.id = "export";
@@ -597,7 +1004,14 @@ class TapoIrSetup extends HTMLElement {
       if (!active()) return;
       const n = wig.signals.length;
       summary.textContent =
-        device.name + " · " + n + " saved " + (n === 1 ? "button" : "buttons") + " ready. " + skipped.length + " skipped.";
+        device.name +
+        " · " +
+        n +
+        " saved " +
+        (n === 1 ? "button" : "buttons") +
+        " ready. " +
+        skipped.length +
+        " skipped.";
       report.innerHTML = skipped.length
         ? `<ul>${skipped.map((k) => `<li>${text(k.alias)} · ${text(k.reason)}</li>`).join("")}</ul>`
         : "";

@@ -171,7 +171,7 @@ def load_runtime():
            TextSelectorType=SimpleNamespace(EMAIL="email", PASSWORD="password", TEXT="text"))
     module("voluptuous", Schema=lambda value: value,
            Required=lambda value, **kwargs: value, Optional=lambda value, **kwargs: value,
-           All=lambda *args: args, Length=Mock(), Coerce=Mock(), Range=Mock())
+           All=lambda *args: args, Length=Mock(), In=Mock(), Coerce=Mock(), Range=Mock())
     module("homeassistant.helpers.service", async_register_admin_service=Mock())
     module("homeassistant.helpers.config_validation", entity_id=str, string=str, boolean=bool, ensure_list=list)
     module("homeassistant.components.websocket_api", ActiveConnection=object,
@@ -403,6 +403,69 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         result = connection.send_result.call_args.args[1]
         self.assertEqual([hub["entry_id"] for hub in result["hubs"]], ["good"])
         self.assertEqual(result["errors"][0]["entry_id"], "bad")
+
+    async def test_reference_saves_read_only_selected_hub(self):
+        ws = runtime.websocket
+        selected = self.coordinator()
+        selected.data = {"box": {}}
+        selected.last_update_success = True
+        sample = {"pulse": "600,700,600", "pwm": 26}
+        selected.manager.async_read_keys = AsyncMock(return_value={"key_list": [
+            {**sample, "key_name": "private"}, {"pulse": None}, {"pulse": "123", "pwm": None}
+        ]})
+        hass = SimpleNamespace(config=SimpleNamespace(path=lambda *p: "test"))
+        connection = SimpleNamespace(send_result=Mock(), send_error=Mock())
+        message = dict(id=12, entry_id="hub", remote_device_id="box", action="saved")
+        with patch.object(ws, "_entry_coordinator", return_value=selected) as resolve:
+            await ws.ws_reference(hass, connection, {**message, "remote_device_id": "other"})
+            selected.using_cached_data = True
+            await ws.ws_reference(hass, connection, message)
+            selected.manager.async_read_keys.assert_not_awaited()
+            self.assertEqual(connection.send_error.call_count, 2)
+            selected.using_cached_data = False
+            await ws.ws_reference(hass, connection, message)
+            resolve.assert_called_with(hass, "hub")
+            selected.manager.async_read_keys.assert_awaited_once_with("box")
+            connection.send_result.assert_called_once_with(12, {"codes": [sample], "omitted": 2})
+
+    async def test_reference_compare_never_reads_hub(self):
+        ws = runtime.websocket
+        selected = self.coordinator()
+        selected.manager.async_read_keys = AsyncMock()
+        hass = SimpleNamespace(config=SimpleNamespace(path=lambda *p: "test"),
+                               async_add_executor_job=AsyncMock(return_value={"leaders": 1}))
+        connection = SimpleNamespace(send_result=Mock(), send_error=Mock())
+        message = dict(id=2, entry_id="hub", action="match")
+        with patch.object(ws, "_entry_coordinator", return_value=selected):
+            await ws.ws_reference(hass, connection, message)
+            await ws.ws_reference(hass, connection, {**message, "codes": [{"pulse":"3"*40000}]*51})
+            self.assertEqual(connection.send_error.call_count, 2)
+            codes = [{"pwm": 26, "pulse": "500,500,500"}]
+            await ws.ws_reference(hass, connection, {**message, "codes": codes})
+            hass.async_add_executor_job.assert_awaited_once_with(ws.irdb.identify, Path("test"), codes)
+            connection.send_result.assert_called_once_with(2, {"leaders": 1})
+            selected.manager.async_read_keys.assert_not_awaited()
+
+    async def test_reference_install_shared_survives_cancel(self):
+        ws = runtime.websocket
+        gate = asyncio.Event()
+        hass = SimpleNamespace(data={}, async_create_background_task=lambda coro, _: asyncio.create_task(coro))
+
+        async def build(*args):
+            await gate.wait()
+            return {"ready": True}
+
+        with patch.object(ws, "_download_reference", side_effect=build) as shared:
+            first = asyncio.create_task(ws._enable_reference(hass, Path("sample")))
+            other = asyncio.create_task(ws._enable_reference(hass, Path("sample")))
+            await asyncio.sleep(0)
+            first.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await first
+            gate.set()
+            self.assertEqual(await other, {"ready": True})
+            self.assertEqual(hass.data, {})
+            shared.assert_awaited_once()
 
     async def test_delete_websocket_requires_confirmation_and_refreshes(self):
         coordinator = self.coordinator()

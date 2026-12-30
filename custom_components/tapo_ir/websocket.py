@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
+import tempfile
+from pathlib import Path
 from typing import Any
+from zipfile import BadZipFile
 
 import voluptuous as vol
 from homeassistant.components import websocket_api
@@ -13,6 +17,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 
+from . import irdb
 from .api import TapoIrError
 from .button import key_unique_id
 from .const import (
@@ -137,6 +142,7 @@ async def ws_hub(
             count=len(coordinator.data or {}),
             remotes=_remote_choices(hass, coordinator),
             hair_loaded="hair" in hass.config.components,
+            reference=await hass.async_add_executor_job(irdb.status, _reference_path(hass)),
         )
     connection.send_result(msg["id"], result)
 
@@ -164,6 +170,135 @@ async def ws_wig(
         result = wig_export(device, raw)
     except (HomeAssistantError, TapoIrError, IrCodeError) as err:
         _send_error(connection, msg["id"], err)
+        return
+    connection.send_result(msg["id"], result)
+
+
+def _reference_path(hass):
+    return Path(hass.config.path(DOMAIN, irdb.INDEX_NAME))
+
+
+def _install_reference(data, path):
+    """Build in the executor, outside both the component and HA's registry storage."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        archive = Path(tmp) / "reference.zip"
+        archive.write_bytes(data)
+        return {"ready": True, **irdb.build_index(archive, path)}
+
+
+async def _download_reference(hass, path):
+    """One explicit, pinned download. No entry IDs, device names or captures go to GitHub."""
+    from aiohttp import ClientError
+    from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+    current = await hass.async_add_executor_job(irdb.status, path)
+    if current["ready"]:
+        return current
+    data = bytearray()
+    try:
+        async with (
+            asyncio.timeout(120),
+            async_get_clientsession(hass).get(irdb.URL, allow_redirects=False) as response,
+        ):
+            if response.status != 200:
+                raise HomeAssistantError("Flipper-IRDB download unavailable")
+            async for chunk in response.content.iter_chunked(131072):
+                if len(data) + len(chunk) > irdb.MAX_DOWNLOAD:
+                    raise HomeAssistantError("Flipper-IRDB download exceeded the size limit")
+                data.extend(chunk)
+    except (ClientError, TimeoutError) as err:
+        raise HomeAssistantError(
+            "Could not download Flipper-IRDB. Check the server connection."
+        ) from err
+    return await hass.async_add_executor_job(_install_reference, data, path)
+
+
+async def _enable_reference(hass, path):
+    name = f"{DOMAIN}_irdb_install"
+    task = hass.data.get(name)
+    if not task or task.done():
+        task = hass.async_create_background_task(
+            _download_reference(hass, path), "Index Flipper-IRDB"
+        )
+        hass.data[name] = task
+
+        def release(finished):
+            if hass.data.get(name) is finished:
+                hass.data.pop(name)
+
+        task.add_done_callback(release)
+    return await asyncio.shield(task)
+
+
+def _saved_samples(raw):
+    """Bound an explicit administrator read. Remain within HA's WebSocket budget."""
+    codes = []
+    size = 0
+    for key in raw["key_list"]:
+        code = {"pulse": key.get("pulse"), "pwm": key.get("pwm")}
+        if (
+            type(code["pwm"]) is not int
+            or not isinstance(code["pulse"], str)
+            or not 0 < len(code["pulse"]) <= 40960
+        ):
+            continue
+        size += len(code["pulse"].encode("utf-8"))
+        if len(codes) >= irdb.MAX_OBSERVATIONS or size > 1_000_000:
+            break
+        codes.append(code)
+    return {"codes": codes, "omitted": len(raw["key_list"]) - len(codes)}
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "tapo_ir/reference",
+        vol.Required("entry_id"): cv.string,
+        vol.Required("action"): vol.In(["install", "saved", "match"]),
+        vol.Optional("remote_device_id"): cv.string,
+        vol.Optional("codes"): vol.All(
+            [
+                {
+                    vol.Required("pwm"): int,
+                    vol.Required("pulse"): vol.All(str, vol.Length(max=40960)),
+                }
+            ],
+            vol.Length(min=1, max=irdb.MAX_OBSERVATIONS),
+        ),
+    }
+)
+@websocket_api.async_response
+async def ws_reference(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Index on demand, read a selected remote once or compare a set of drafts locally."""
+    try:
+        c = _entry_coordinator(hass, msg["entry_id"])
+        path = _reference_path(hass)
+        if msg["action"] == "install":
+            result = await _enable_reference(hass, path)
+        elif msg["action"] == "saved":
+            remote_id = msg.get("remote_device_id")
+            if remote_id not in (c.data or {}) or not c.last_update_success or c.using_cached_data:
+                raise HomeAssistantError("Remote unavailable on this hub")
+            raw = await c.manager.async_read_keys(remote_id)
+            result = _saved_samples(raw)
+        else:
+            if not msg.get("codes"):
+                raise HomeAssistantError("Learn a button before identifying the remote")
+            if sum(len(c["pulse"]) for c in msg["codes"]) > 2_000_000:
+                raise HomeAssistantError("Too many IR timings in one comparison")
+            result = await hass.async_add_executor_job(irdb.identify, path, msg["codes"])
+    except (HomeAssistantError, TapoIrError) as err:
+        _send_error(connection, msg["id"], err)
+        return
+    except (OSError, sqlite3.Error, ValueError, BadZipFile):
+        _send_error(
+            connection,
+            msg["id"],
+            HomeAssistantError("Flipper-IRDB unavailable. Check the index or try again."),
+        )
         return
     connection.send_result(msg["id"], result)
 
@@ -525,6 +660,7 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
     """Register all card API commands once at integration setup."""
     for command in (
         ws_hub,
+        ws_reference,
         ws_set_icons,
         ws_wig,
         ws_list,

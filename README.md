@@ -21,6 +21,7 @@ management.
 - Standard `remote` entities with `remote.send_command` support
 - Climate entities for compatible AC profiles
 - Automatic discovery of remotes and buttons
+- Optional [Flipper-IRDB identification](#identify-an-unknown-remote) while learning or comparing saved buttons
 - Verified creation, editing, learning, renaming, and deletion
 - Two dashboard cards:
   - **Tapo IR Control Panel** for managing remotes and IR codes
@@ -62,7 +63,7 @@ Repeat the setup flow for each IR hub.
 
 1. As an administrator, open **Settings → Devices & services → Tapo IR Hub** and choose the physical hub. If two devices have the same name, use the one with **Rescan devices**.
 2. Select **Visit** to open **Add Connected Device**. The page uses this hub only.
-3. Choose **New device** and enter a name, or **Existing device** and select a remote on this hub. Choose a device icon if you like.
+3. Choose **New device** and enter a name (optional during identification), or **Existing device** and select a remote on this hub. Choose a device icon if you like.
 4. Continue to **Buttons**. Name the button and optionally choose its own icon. Select **Learn IR code** and press the physical button once. Listening stops after one capture or 30 seconds. **Stop learning** cancels it.
 5. Use **Add another button** to repeat. You can edit earlier drafts or discard an extra draft. Keep the tab open until you save.
 6. Choose **Save device** or **Save buttons**. The wizard checks the hub's response and tells you if the firmware withheld the pulse data. On existing devices, buttons save separately. Check the confirmed count and rescan before repeating an interrupted save. **Retry icons** only retries Home Assistant metadata.
@@ -70,6 +71,25 @@ Repeat the setup flow for each IR hub.
 Both icon fields open a scrollable grid. Search by name, keyword or prefix. The picker uses this server's Material Design index and loaded custom packs providing `getIconList()`. Open your dashboard first if it loads a custom pack only on demand. Choose **Use automatic icon** to remove an override.
 
 Home Assistant stores the device icon on the primary `remote` entity and each button icon on its `button` entity. The device record has no separate icon field. Use **Existing device → Existing buttons** to change icons and **Save icons** without learning or transmitting.
+
+### Identify an unknown remote
+
+1. On the hub's **Visit** page, choose **Enable identification** under **Flipper-IRDB**. This downloads a pinned public archive from GitHub once for the whole server (about 22 MB). Allow about 100 MB of free space while indexing. The finished index uses about 36 MB.
+2. For a **New device**, you can leave the device and button names blank. Learn one button, then use **Add another button** to learn a different one. Repeated signals count once. A suggested next button can help distinguish the remaining profiles. The physical remote can still operate nearby appliances.
+3. Review the number of distinct signals matched. If several profiles tie, use **Compare profiles** to inspect a candidate. **Compare learned buttons** shows how its names line up with your drafts. A partial match can be a related model, an incomplete reference or a mix of remotes. Even a full match can describe several devices using the same codes.
+4. Choose **Use device name**, **Use button name** or the option to name multiple unnamed buttons. The bulk action skips custom names and duplicates. Review drafts and select **Save device** when ready. Only captured buttons are saved. You can type names and save manually even when nothing matches.
+
+For an **Existing device**, choose **Compare saved buttons** to read that remote once from this hub. You can include new drafts in the same comparison. **Exclude saved buttons** clears that sample. Names on the existing device and its saved buttons are preserved. An unavailable hub or hidden waveform can prevent comparison.
+
+**Privacy and storage.** Matching takes place on the Home Assistant server. The reference contains public profiles only. Signals stay between the hub, Home Assistant and the administrator's tab. The installer requests a fixed archive without sending captures, names or IDs. The **View source** link opens GitHub only when selected. **Turn off** disables suggestions for this visit. To remove the shared index, remove only the file named below and reopen the wizard. Manual learning and HAIR work independently.
+
+**Offline setup.** On a computer with Python 3.11 or newer, use the included builder with the [pinned ZIP](https://codeload.github.com/Lucaslhm/Flipper-IRDB/zip/677dcea60a8bcfb4071062bbb6bf518768505628). Run from the project root with the downloaded filename and an output directory.
+
+```sh
+python tools/build_reference.py Flipper-IRDB-677dcea60a8bcfb4071062bbb6bf518768505628.zip ./output
+```
+
+Copy only `flipper-677dcea60a-v1.sqlite3` from the output into `<HA config>/tapo_ir/` and reopen the wizard. Both methods verify the same SHA-256 before building. See the [matching details and limitations](COMPATIBILITY.md#flipper-irdb-identification) and the [upstream licensing note](https://github.com/Lucaslhm/Flipper-IRDB/blob/677dcea60a8bcfb4071062bbb6bf518768505628/README.md).
 
 ### Use a hub with HAIR
 

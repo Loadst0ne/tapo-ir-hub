@@ -1,4 +1,4 @@
-# Tapo IR Hub 2.3.0rc2 compatibility review
+# Tapo IR Hub 2.3.0rc3 compatibility review
 
 Reviewed 2026-12-30 against upstream 2.1.0, the bundled icon commit 494a711 and local 2.2.1. Five forks expose ten branches. This candidate combines their compatible changes in one installable component. It keeps the existing config-entry version, protocol-based entity identities, direct and shared connection modes, and both dashboard cards.
 
@@ -21,6 +21,23 @@ Branch tips examined, with abbreviated Git object IDs
 - markojaadam/main 7c78501, feat/h110-pressed-fid ca4762b, feat/mitsubishi-max-profile-remap 62a3b67, port/upstream-2.1.0-hardening 4f75f2d and develop dba03bd. The port and develop tips have identical file trees.
 
 The local 2.2.1 work contributes shared-session recovery, cache-only background inventory, explicit waveform reads, readback checks, diagnostics and directional temperature IDs. Fresh parent reads now bracket shared mutations to discover new children before addressing them. Normal shared polling consumes the existing coordinator state.
+
+## Flipper-IRDB identification
+
+**Source and scope.** The optional installer verifies [Flipper-IRDB revision 677dcea](https://github.com/Lucaslhm/Flipper-IRDB/tree/677dcea60a8bcfb4071062bbb6bf518768505628) against SHA-256 `d7969c603b505b1d46493647ce03abc54846115fb03597647ee6349a10467145`. The integration and its source archive contain no database. The [upstream notice](https://github.com/Lucaslhm/Flipper-IRDB/blob/677dcea60a8bcfb4071062bbb6bf518768505628/README.md) excludes submissions before 2319685 from its CC0 coverage. The archive and reference have their own provenance, independent of this project's license.
+
+The indexer reads [Flipper IR signal files](https://developer.flipper.net/flipperzero/doxygen/infrared_file_format.html) directly from the archive. Each usable file is a separate candidate with a path, category, brand where available, and button labels. Converted code sets can cover many products. Library-format files mixing unrelated remotes, examples, invalid records and unsupported inputs are skipped. The pinned archive yielded 8,919 profiles from 9,001 IR files, with 294,531 button records. Of these, 244,601 have protocol identities and 49,930 use timing comparisons. Files and button aliases can overlap.
+
+| Evidence | How the wizard uses it |
+|---|---|
+| Decoded signal | Compare protocol, address and command, including extended bits. Normalize complementary fields, recognized repeats and RC toggle bits. Supported families include NEC and NEC42 variants, Pioneer-compatible NEC frames, Samsung32, Sony SIRC, RC5/RC5X, RC6 mode 0, RCA and Kaseikyo. |
+| Undecoded signal | Match raw traces of equal length with similar carrier frequencies. Check each timing and the mean relative error. One stored trace contributes at most one vote. A short, malformed or unsupported capture can be skipped. |
+| Multiple buttons | Count distinct matching commands in each file. Every tied leader has equal standing. Prefer a suggested next key whose signal separates profiles even when other profiles call the key something different. Keep partial results visible when no single profile explains everything. |
+| User review | A shared signal alone cannot establish a physical model. Show coverage and the number tied, with up to 40 profiles for inspection. No probability is inferred. Apply names only on request. No code is imported, sent or tested on an appliance. |
+
+A normalized protocol identity tolerates timing jitter while retaining command bits. The raw fallback helps with unknown formats. Ranking by distinct signals avoids relying on button names, file popularity or the number of repeated presses. If evidence conflicts, additional buttons can change or widen the lead. Stateful AC commands, changing payloads, unrecognized repeat patterns, or missing models can prevent identification. The wizard does not estimate a brand from an address alone.
+
+**Operational boundaries.** One server-wide, on-demand download is shared across concurrent requests. Installation runs in a temporary directory and replaces the index after a successful build. A failed or unavailable download leaves manual learning available. There is no scheduled network refresh. Changing the pin requires testing a fresh archive, digest and index. Matching uses an executor and a read-only SQLite connection. It compares up to 128 samples per request with drafts first and reports omitted signals. The same hub-scoped admin connection reads saved buttons only on request. The browser discards that sample when switching remotes. Matching never calls the emitter, saves a key or changes the HAIR library.
 
 ## HAIR interoperability
 
@@ -46,8 +63,9 @@ Reviewed [HAIR 1.8.1](https://github.com/DAB-LABS/HAIR/tree/v1.8.1) on Home Assi
 
 - Offline tests simulate a shared H110 with a TV, a set-top box and a non-IR sensor. They verify isolation while paused, recovery, capture without saving, creation, fresh readback, parent linking and preservation of existing devices. There are no live hub credentials, addresses, identifiers or IR signals in the fixtures.
 - The browser test runs against a simulated admin connection at phone portrait, phone landscape and desktop widths. It exercises cancellation, timeouts, multi-button drafts, existing devices, icon search, metadata retries, partial writes, HAIR handoff, navigation and no automatic save.
-- An isolated process on Home Assistant 2026.12.4 accepted the component imports, brand fallbacks, configuration options, panel registration parameters and seven setup request schemas. A temporary device registry kept TP-Link separate and linked all three simulated remotes to the correct IR hub.
-- Hardware checks remain open. With the test hub powered, restore only its parent, IR entry and dedicated polling. Confirm that the existing child devices return before testing. Use **Visit** to learn a harmless button, save once, verify the retained name and waveform status, then check the child and existing remotes after a rescan. The physical remote itself can operate appliances during capture.
+- An isolated process on Home Assistant 2026.12.4 accepted the component imports, brand fallbacks, configuration options, panel registration parameters and eight setup request schemas. A temporary device registry kept TP-Link separate and linked all three simulated remotes to the correct IR hub.
+- An isolated Home Assistant instance built the pinned index and read 75 saved buttons across four remotes on a shared H110. Matching after disconnecting the hub produced a single partial leader, full and partial ties, and a missing profile. No writes or transmissions were needed. The full-index browser fixture narrowed 11 → 6 → 2 → 1 over four synthetic captures.
+- The live production wizard and persistent hardware writes remain untested. On a test device, learn a harmless button, save once, verify the retained name and waveform status, then check the child and existing remotes after a rescan. The physical remote itself can operate appliances during capture.
 - Validate AC behavior separately on compatible equipment. An H110 with only a TV and set-top box cannot prove AC behavior. [Issue 4](https://github.com/Loadst0ne/tapo-ir-hub/issues/4) concerns stored AC preset transmission. No fork establishes a hardware fix for that issue. A hub acknowledgement cannot confirm an appliance response.
 - Older supported Home Assistant releases and physical Mitsubishi MAX behavior still need coverage before a stable release.
 

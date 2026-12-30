@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.0rc3 • Unreleased
+
+- Add opt-in local Flipper-IRDB matching to the hub wizard, with an offline index builder.
+- Combine distinct learned buttons and optional saved signals. Show shared codes, partial coverage, profile sources and suggestions for the next button.
+- Allow unnamed drafts while learning and offer individual or bulk names after review. Preserve manual names and saved buttons.
+
 ## 2.3.0rc2 • Unreleased
 
 - Choose a new or existing remote first, then learn multiple buttons. Choose device and button icons from the loaded Home Assistant library.
