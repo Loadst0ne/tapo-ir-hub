@@ -7,6 +7,7 @@ from typing import Any
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import EntityCategory
@@ -74,7 +75,7 @@ async def async_setup_entry(
 ) -> None:
     """Set up key buttons and discover newly learned keys."""
     coordinator: TapoIrCoordinator = entry.runtime_data
-    async_add_entities([TapoIrRescanButton(coordinator)])
+    async_add_entities([TapoIrRescanButton(coordinator), TapoListenButton(coordinator)])
     known: set[str] = set()
 
     @callback
@@ -159,6 +160,26 @@ class TapoIrKeyButton(CoordinatorEntity[TapoIrCoordinator], ButtonEntity):
         if key := self._current_key():
             self._key_name = key["name"]
         await self.coordinator.async_fire(self._device_id, self._key_name)
+
+
+class TapoListenButton(CoordinatorEntity[TapoIrCoordinator], ButtonEntity):
+    """Arm one capture for subscribed native IR consumers."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "listen_once"
+    _attr_icon = "mdi:access-point"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: TapoIrCoordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.hub_id}_listen_once"
+        self._attr_device_info = hub_device_info(coordinator)
+
+    async def async_press(self) -> None:
+        receiver = self.coordinator.ir_receiver
+        if receiver is None:
+            raise HomeAssistantError("Enable the hub's infrared receiver first")
+        await receiver.async_listen_once()
 
 
 class TapoIrRescanButton(CoordinatorEntity[TapoIrCoordinator], ButtonEntity):

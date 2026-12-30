@@ -206,6 +206,28 @@ class IRTransactionManager:
     async def _raw(self) -> list[dict[str, Any]]:
         return await self.api.async_get_raw_devices()
 
+    async def async_emit(self, payload: dict) -> None:
+        """Serialize native IR with learning and edits. Never queue a stale action."""
+        if self._lock.locked():
+            raise HomeAssistantError("IR hub is busy")
+        async with self._lock:
+            result = await self.api.async_query_hub("sendIrCmd", payload)
+            if result is False or (
+                isinstance(result, dict)
+                and any(result.get(field) is False for field in ("sendIrCmd", "result"))
+            ):
+                raise HomeAssistantError("IR hub rejected the command")
+
+    async def async_read_keys(self, device_id: str) -> dict:
+        """Read exact key data for just one remote, without requesting other hubs."""
+        if self._lock.locked():
+            raise HomeAssistantError("IR hub is busy")
+        async with self._lock:
+            raw = await self.api.async_get_raw_remote(device_id)
+            if raw.get("device_id") != device_id:
+                raise HomeAssistantError("IR remote identity changed")
+            return raw
+
     async def async_configuration(self) -> list[dict[str, Any]]:
         """Return card-safe remotes with exact editable code strings."""
         remotes = await self.api.async_enumerate(include_codes=True)
@@ -239,6 +261,8 @@ class IRTransactionManager:
             raise HomeAssistantError("Remote name must contain 1 to 64 characters")
         if not initial_keys:
             raise HomeAssistantError("A new remote requires at least one button")
+        if len({clean_text(k["label"]).casefold() for k in initial_keys}) != len(initial_keys):
+            raise HomeAssistantError("Each button needs a different name")
         for key in initial_keys:
             if not 1 <= len(clean_text(key["label"])) <= 64:
                 raise HomeAssistantError("Button name must contain 1 to 64 characters")
@@ -299,8 +323,10 @@ class IRTransactionManager:
                 )
                 final_raw = await self._raw()
                 renamed = _find_remote(final_raw, created_id)
-                if not renamed.get("key_list"):
-                    raise HomeAssistantError("The new remote did not retain its first button")
+                retained = {key.get("name") for key in renamed.get("key_list") or []}
+                saved_names = {key["key_name"] for key in saved_keys}
+                if len(saved_names) != len(saved_keys) or not saved_names <= retained:
+                    raise HomeAssistantError("The new remote did not retain every button")
                 if _decode_b64(renamed.get("nickname")) != name:
                     raise HomeAssistantError("The new remote failed final-name verification")
                 after = _snapshot(final_raw)
@@ -350,6 +376,12 @@ class IRTransactionManager:
             key = _find_key(remote, key_reference)
             action = "update_key"
         else:
+            if any(
+                clean_text(_decode_b64(k.get("display_name")) or k.get("name")).casefold()
+                == display_name.casefold()
+                for k in remote.get("key_list") or []
+            ):
+                raise HomeAssistantError("This device already has a button with that name")
             key = {
                 "name": _new_key_name(remote, display_name),
                 "id": -1,

@@ -1,10 +1,12 @@
 """Remote entities for each virtual IR profile."""
+
 from __future__ import annotations
 
 import asyncio
 import math
 from collections.abc import Iterable
 
+from homeassistant.components import infrared as ir
 from homeassistant.components.remote import RemoteEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
@@ -14,9 +16,54 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .button import child_device_info
 from .coordinator import TapoIrCoordinator
+from .errors import TapoIrError
+from .infrared import StoredCommand
+from .ir_code import IrCodeError
 from .naming import slugify
 
 PARALLEL_UPDATES = 1
+
+
+def _resolve_key(device: dict, command: str) -> str:
+    wanted = command.strip().casefold()
+    wanted_slug = slugify(command)
+    keys = device.get("keys", [])
+    for matches in (
+        [key for key in keys if wanted == key["name"].casefold()],
+        [key for key in keys if wanted == key["label"].casefold()],
+        [key for key in keys if wanted_slug in {slugify(key["name"]), key["slug"]}],
+    ):
+        if wanted and len(matches) == 1:
+            return matches[0]["name"]
+        if wanted and len(matches) > 1:
+            raise HomeAssistantError(f"Ambiguous IR command {command!r}")
+    raise HomeAssistantError(f"Unknown IR command {command!r} for this remote")
+
+
+async def async_replay(
+    coordinator: TapoIrCoordinator, device_id: str, command: str, emitter_entity_id: str
+) -> None:
+    """Route one learned key to a chosen emitter, including HAIR's observer."""
+
+    if not coordinator.last_update_success or coordinator.using_cached_data:
+        raise HomeAssistantError("IR hub is offline")
+    if emitter_entity_id not in ir.async_get_emitters(coordinator.hass):
+        raise HomeAssistantError("Select a loaded infrared emitter")
+    device = coordinator.data[device_id]
+    name = _resolve_key(device, command)
+    button = next(k for k in device["keys"] if k["name"] == name)
+    try:
+        raw = await coordinator.manager.async_read_keys(device_id)
+        matches = [key for key in raw["key_list"] if key["name"] == name]
+        if len(matches) != 1 or (
+            button.get("id") not in (None, -1) and button["id"] != matches[0].get("id")
+        ):
+            raise HomeAssistantError("Stored button changed. Rescan the hub.")
+        signal = StoredCommand(matches[0])
+    except (TapoIrError, IrCodeError) as err:
+        raise HomeAssistantError(str(err)) from err
+    # No fallback to sendIrCmdById. The target can be a non-emitting observer.
+    await ir.async_send_command(coordinator.hass, emitter_entity_id, signal)
 
 
 async def async_setup_entry(
@@ -75,32 +122,13 @@ class TapoIrRemote(CoordinatorEntity[TapoIrCoordinator], RemoteEntity):
         keys = (self._device or {}).get("keys", [])
         return {
             "commands": [key["name"] for key in keys],
-            "button_names": {
-                key["name"]: key["label"]
-                for key in keys
-            },
+            "button_names": {key["name"]: key["label"] for key in keys},
         }
 
     def _resolve_key(self, command: str) -> str:
-        wanted = command.strip().casefold()
-        wanted_slug = slugify(command)
-        keys = (self._device or {}).get("keys", [])
-        for matches in (
-            [key for key in keys if wanted == key["name"].casefold()],
-            [key for key in keys if wanted == key["label"].casefold()],
-            [key for key in keys if wanted_slug in {slugify(key["name"]), key["slug"]}],
-        ):
-            if wanted and len(matches) == 1:
-                return matches[0]["name"]
-            if wanted and len(matches) > 1:
-                raise HomeAssistantError(f"Ambiguous IR command {command!r}")
-        raise HomeAssistantError(
-            f"Unknown IR command {command!r} for {self.entity_id}"
-        )
+        return _resolve_key(self._device or {}, command)
 
-    async def async_send_command(
-        self, command: Iterable[str], **kwargs: object
-    ) -> None:
+    async def async_send_command(self, command: Iterable[str], **kwargs: object) -> None:
         repeats = int(kwargs.get("num_repeats", 1))
         delay = float(kwargs.get("delay_secs", 0.4))
         if repeats < 1 or not math.isfinite(delay) or delay < 0:

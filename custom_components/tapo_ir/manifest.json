@@ -4,11 +4,11 @@
   "after_dependencies": ["tplink"],
   "codeowners": ["@Loadst0ne"],
   "config_flow": true,
-  "dependencies": ["frontend", "http", "panel_custom"],
+  "dependencies": ["frontend", "http", "infrared", "panel_custom"],
   "documentation": "https://github.com/Loadst0ne/tapo-ir-hub",
   "integration_type": "hub",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/Loadst0ne/tapo-ir-hub/issues",
   "requirements": ["plugp100>=5.1.7,<7.0.0.dev0"],
-  "version": "2.3.0rc1"
+  "version": "2.3.0rc2"
 }

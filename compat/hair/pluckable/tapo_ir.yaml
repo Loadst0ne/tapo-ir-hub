@@ -1,0 +1,12 @@
+# Optional HAIR Plucker registry entry for review by HAIR maintainers.
+schema_version: 1
+name: Tapo IR Hub
+integration: tapo_ir
+docs_url: https://github.com/Loadst0ne/tapo-ir-hub
+service:
+  domain: tapo_ir
+  name: send_learned_ir_command
+  target_param: entity_id
+  data:
+    command: "{command_name}"
+    emitter_entity_id: "{tweezer}"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import voluptuous as vol
@@ -10,8 +11,10 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import entity_registry as er
 
 from .api import TapoIrError
+from .button import key_unique_id
 from .const import (
     DOMAIN,
     WS_CREATE_REMOTE,
@@ -24,6 +27,8 @@ from .const import (
     WS_STOP_LEARN,
 )
 from .coordinator import TapoIrCoordinator
+from .ir_code import IrCodeError
+from .waveforms import wig_export
 
 
 def _coordinators(hass: HomeAssistant) -> list[TapoIrCoordinator]:
@@ -130,8 +135,155 @@ async def ws_hub(
             ready=coordinator.last_update_success and not coordinator.using_cached_data,
             device_id=coordinator.hub_registry_id,
             count=len(coordinator.data or {}),
+            remotes=_remote_choices(hass, coordinator),
+            hair_loaded="hair" in hass.config.components,
         )
     connection.send_result(msg["id"], result)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "tapo_ir/wig",
+        vol.Required("entry_id"): cv.string,
+        vol.Required("remote_device_id"): cv.string,
+    }
+)
+@websocket_api.async_response
+async def ws_wig(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Export only the selected remote. Import remains an explicit HAIR action."""
+    try:
+        coordinator = _entry_coordinator(hass, msg["entry_id"])
+        device_id = msg["remote_device_id"]
+        device = (coordinator.data or {}).get(device_id)
+        if not device or not coordinator.last_update_success or coordinator.using_cached_data:
+            raise HomeAssistantError("Remote unavailable on the selected hub")
+        raw = await coordinator.manager.async_read_keys(device_id)
+        result = wig_export(device, raw)
+    except (HomeAssistantError, TapoIrError, IrCodeError) as err:
+        _send_error(connection, msg["id"], err)
+        return
+    connection.send_result(msg["id"], result)
+
+
+def _icon_entry(registry, entry_id: str, domain: str, unique_id: str):
+    """Only return entities owned by this integration entry, even on split devices."""
+    entity_id = registry.async_get_entity_id(domain, DOMAIN, unique_id)
+    item = registry.async_get(entity_id) if entity_id else None
+    return item if item and item.config_entry_id == entry_id else None
+
+
+def _remote_choices(hass: HomeAssistant, coordinator: TapoIrCoordinator) -> list[dict]:
+    """List names and HA icons from this hub's cache without fetching waveforms."""
+    registry = er.async_get(hass)
+    result = []
+    for remote_id, device in (coordinator.data or {}).items():
+
+        def icon_for(domain, unique_id):
+            item = _icon_entry(registry, coordinator.config_entry.entry_id, domain, unique_id)
+            return item.icon if item else None
+
+        result.append(
+            {
+                "id": remote_id,
+                "name": device["name"],
+                "icon": icon_for("remote", f"{remote_id}_remote"),
+                "buttons": [
+                    {
+                        "key_name": key["name"],
+                        "label": key["label"],
+                        "default_icon": key["icon"],
+                        "icon": icon_for("button", key_unique_id(remote_id, key)),
+                    }
+                    for key in device["keys"]
+                ],
+            }
+        )
+    return result
+
+
+def _icon_targets(hass, coordinator, remote_id, changes):
+    """Resolve all targets before updating any icons. None means registration is pending."""
+    device = (coordinator.data or {}).get(remote_id)
+    if device is None:
+        raise HomeAssistantError("Remote is not on this hub")
+    registry = er.async_get(hass)
+    targets = {}
+    for change in changes:
+        if "key_name" in change:
+            matches = [k for k in device["keys"] if k["name"] == change["key_name"]]
+            if len(matches) != 1:
+                raise HomeAssistantError("Unknown or ambiguous button on this device")
+            domain, uid = "button", key_unique_id(remote_id, matches[0])
+            if sum(key_unique_id(remote_id, k) == uid for k in device["keys"]) != 1:
+                raise HomeAssistantError("Ambiguous button identity")
+        else:
+            domain, uid = "remote", f"{remote_id}_remote"
+        item = _icon_entry(registry, coordinator.config_entry.entry_id, domain, uid)
+        if not item:
+            return None
+        if item.entity_id in targets:
+            raise HomeAssistantError("Duplicate icon target")
+        targets[item.entity_id] = change["icon"] or None
+    return targets
+
+
+def _validate_icon(value):
+    if value and (
+        not isinstance(value, str)
+        or len(value) > 255
+        or value.count(":") != 1
+        or not all(value.split(":"))
+        or any(c.isspace() or ord(c) < 32 for c in value)
+    ):
+        raise vol.Invalid("Expected a prefix:name icon or an empty string for automatic")
+    return value
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "tapo_ir/icons/set",
+        vol.Required("entry_id"): cv.string,
+        vol.Required("remote_device_id"): cv.string,
+        vol.Required("changes"): vol.All(
+            [
+                {
+                    vol.Optional("key_name"): cv.string,
+                    vol.Required("icon"): vol.All(cv.string, _validate_icon),
+                }
+            ],
+            vol.Length(min=1, max=4097),
+        ),
+    }
+)
+@websocket_api.async_response
+async def ws_set_icons(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Set HA registry overrides separately so icon retries cannot replay IR writes."""
+    try:
+        # Adding entities after a coordinator update is asynchronous.
+        for attempt in range(31):
+            coordinator = _entry_coordinator(hass, msg["entry_id"])
+            targets = _icon_targets(hass, coordinator, msg["remote_device_id"], msg["changes"])
+            if targets is not None:
+                break
+            if attempt == 30:
+                raise HomeAssistantError("Waiting for Home Assistant to register these entities")
+            await asyncio.sleep(0.1)
+        registry = er.async_get(hass)
+        for entity_id, icon in targets.items():
+            if registry.async_get(entity_id).icon != icon:
+                registry.async_update_entity(entity_id, icon=icon)
+        if any(registry.async_get(e).icon != icon for e, icon in targets.items()):
+            raise HomeAssistantError("Home Assistant did not retain every icon")
+    except (HomeAssistantError, ValueError) as err:
+        _send_error(connection, msg["id"], err)
+        return
+    connection.send_result(msg["id"], {"updated": len(targets)})
 
 
 _KEY_SCHEMA = vol.Schema(
@@ -158,7 +310,7 @@ async def ws_create_remote(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Create a remote with its first key as one verified transaction."""
+    """Create a remote with its initial buttons as one verified transaction."""
     try:
         coordinator = _entry_coordinator(hass, msg["entry_id"])
         if coordinator.using_cached_data or not coordinator.last_update_success:
@@ -373,6 +525,8 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
     """Register all card API commands once at integration setup."""
     for command in (
         ws_hub,
+        ws_set_icons,
+        ws_wig,
         ws_list,
         ws_create_remote,
         ws_save_key,

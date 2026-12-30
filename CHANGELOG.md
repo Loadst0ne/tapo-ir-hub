@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.0rc2 • Unreleased
+
+- Choose a new or existing remote first, then learn multiple buttons. Choose device and button icons from the loaded Home Assistant library.
+- Verify all new keys before confirming a new device. Report partial additions and retry icon registration independently.
+- Add native infrared emitters and manually armed receivers, HAIR Wig export and import, and an admin action for replay through a selected emitter. See [HAIR interoperability](COMPATIBILITY.md#hair-interoperability).
+
 ## 2.3.0rc1 • Unreleased
 
 - Bundle transparent H110 icons and add an admin-only **Visit** page for learning a remote directly from a hub.

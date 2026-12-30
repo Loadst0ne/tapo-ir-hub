@@ -1,0 +1,18 @@
+send_learned_ir_command:
+  target:
+    entity:
+      - domain: remote
+        integration: tapo_ir
+  fields:
+    command:
+      required: true
+      example: "Speed"
+      selector:
+        text:
+    emitter_entity_id:
+      required: true
+      selector:
+        entity:
+          filter:
+            - domain: infrared
+              device_class: emitter

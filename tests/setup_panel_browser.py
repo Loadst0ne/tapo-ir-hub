@@ -1,60 +1,116 @@
-"""Offline browser checks. Run manually with Playwright and Chromium installed."""
+"""Browser regression with simulated hubs. Optionally use a local icon fixture for previews."""
 
 from pathlib import Path
-from playwright.sync_api import sync_playwright
 import sys
+from playwright.sync_api import sync_playwright
 
 module = Path(__file__).parents[1] / "custom_components/tapo_ir/frontend/tapo-ir-setup.js"
 with sync_playwright() as pw:
     browser = pw.chromium.launch()
-    for width, height in [(360, 740), (844, 390), (1080, 740)]:
+    for width, height in [(360, 740), (844, 390), (1080, 820)]:
         page = browser.new_page(viewport=dict(width=width, height=height))
+        page.set_default_timeout(2400)
         errors = []
         page.on("pageerror", lambda err: errors.append(str(err)))
         page.set_content(
             "<style>body{margin:0;background:#f4f6f8}</style><tapo-ir-setup></tapo-ir-setup>"
         )
         page.add_script_tag(path=str(module))
-        page.evaluate("""() => {
-          window.calls=[];
-          window.mode="paused";
+        page.evaluate("""()=>{
+          window.customIcons={phu:{getIconList:async()=>[{name:"living-room"}]},
+            bad:{getIconList:async()=>{ throw Error("Missing pack") }}};
+          window.fetch=async url=>{
+            if(url!=="/static/mdi/iconList.json") throw Error("Unexpected request");
+            return {ok:true,json:async()=>[{name:"fan",keywords:["blower"]},{name:"timer"},
+              ...Array.from({length:8000},(_,i)=>({name:"sample-"+i}))]};
+          };
+          window.calls=[];window.mode="paused";
           window.panel=document.querySelector("tapo-ir-setup");
-          panel.hass={connection:{sendMessagePromise:async(msg)=>{
+          panel.hass={connection:{sendMessagePromise:async msg=>{
             calls.push(msg);
+            if(msg.type==="hair/wigs/upload"){
+              if(JSON.parse(msg.text).signals[0].alias!=="Menu")throw Error("Wrong button");
+              return {success:true,filename:"kitchen-box.json"};
+            }
             if(msg.entry_id!=="kitchen") throw Error("Wrong hub");
-            if(msg.type==="tapo_ir/hub") return {name:"Kitchen Black Eye",ready:mode!=="paused",paused:mode==="paused",device_id:"kitchen"};
-            if(msg.type==="tapo_ir/learn") {
-              if(mode==="stop") return new Promise((resolve,reject)=>{window.cancelCapture=reject});
-              if(mode==="timeout") throw Error("No IR signal was received");
+            if(msg.type==="tapo_ir/hub")return {name:"Kitchen Black Eye",hair_loaded:true,ready:mode!=="paused",paused:mode==="paused",device_id:"kitchen",
+              remotes:[{id:"tv",name:"Kitchen TV",buttons:[{label:"Power",key_name:"pwr",icon:"mdi:power"}]},
+                {id:"box",name:"Kitchen VSeeBox",buttons:[{label:"Menu",key_name:"menu",default_icon:"mdi:menu"}]}]};
+            if(msg.type==="tapo_ir/learn"){
+              if(mode==="stop")return new Promise((_,reject)=>{window.cancelCapture=reject});
+              if(mode==="timeout")throw Error("No IR signal was received");
               return {verified:true,code:'{"pwm":26,"pulse":"1,2"}'};
             }
             if(msg.type==="tapo_ir/learn/stop"){cancelCapture(Error("IR learning was stopped"));return {stopped:1}}
-            if(msg.type==="tapo_ir/remote/create" || msg.type==="tapo_ir/key/save") return {verified:true,remote_device_id:"new"};
+            if(msg.type==="tapo_ir/remote/create")return {verified:true,remote_device_id:"new",
+              keys:msg.keys.map((k,i)=>({key_name:"canonical-"+i,verified:true,waveform_verified:i===0}))};
+            if(msg.type==="tapo_ir/key/save") {
+              if(msg.label==="Failure")throw Error("Readback error");
+              return {verified:true,remote_device_id:msg.remote_device_id,key_name:"new-key"};
+            }
+            if(msg.type==="tapo_ir/wig"){
+              if(msg.remote_device_id!=="box")throw Error("Wrong hub selection");
+              return {wig:{format:"hair-wig/3",name:"Kitchen VSeeBox",signals:[{alias:"Menu",pronto:"0000 006C 0002 0000 015A 00AD 0016 0000"}]},skipped:[]};
+            }
+            if(msg.type==="tapo_ir/icons/set"){
+              if(mode==="unregistered")throw Error("Registration pending");
+              return {updated:msg.changes.length};
+            }
             throw Error("Unexpected request");
           }}};
           panel.route={path:"/kitchen"};
         }""")
+        if len(sys.argv) > 2:
+            page.add_script_tag(path=sys.argv[2])
 
         def click(name):
-            page.locator("#" + name).click(timeout=1800)
+            page.locator("#" + name).click()
 
         def status():
             return page.locator("#status").text_content()
 
-        assert "paused" in status() and not page.locator("#learn").is_visible()
-        assert len(page.evaluate("calls")) == 1
+        def snap(name):
+            if len(sys.argv) > 1:
+                page.wait_for_timeout(100)
+                page.screenshot(path=str(Path(sys.argv[1]) / f"{name}-{width}.png"), full_page=True)
+
+        def pick(button, icon):
+            click(button)
+            page.fill("#search", icon)
+            page.locator(f'button[title="{icon}"]').click()
+
+        assert "paused" in status() and page.evaluate("calls.length") == 1
         page.evaluate('mode="ready"')
         click("reload")
-        click("learn")
+        click("next")
         assert "device name" in status()
         page.fill("#device", "Kitchen fan")
+        click("deviceIcon")
+        if len(sys.argv) > 2:
+            page.wait_for_function('panel.$("count").textContent.includes("9,333")')
+            snap("library")
+        page.wait_for_function("panel.$('tiles').children.length>5")
+        assert page.evaluate("panel.$('tiles').children.length<140")
+        page.locator("#search").press("ArrowDown")
+        page.keyboard.press("End")
+        assert page.evaluate("panel.$('grid').scrollTop>5000")
+        page.fill("#search", "no-matches-at-all")
+        assert "No icons found" in page.locator("#count").text_content()
+        if len(sys.argv) <= 2:
+            page.fill("#search", "blower")
+            assert page.locator("#tiles button").count() == 1
+            page.fill("#search", "phu:")
+            assert page.locator("#tiles button").count() == 1
+        page.fill("#search", "fan")
+        page.mouse.move(2, 2)
+        snap("icons")
+        page.locator('button[title="mdi:fan"]').click()
+        snap("device")
+        click("next")
         page.fill("#label", "Speed")
-        if len(sys.argv) > 1:
-            page.screenshot(path=str(Path(sys.argv[1]) / f"setup-{width}.png"))
-        assert page.evaluate("panel.scrollWidth<=panel.clientWidth")
+        pick("buttonIcon", "mdi:fan")
         page.evaluate('mode="stop"')
         click("learn")
-        assert page.locator("#stop").is_visible()
         click("stop")
         assert "stopped" in status()
         page.evaluate('mode="timeout"')
@@ -62,36 +118,93 @@ with sync_playwright() as pw:
         assert "No IR signal" in status()
         page.evaluate('mode="ready"')
         click("learn")
-        assert "captured" in status() and not any(
-            "create" in m["type"] for m in page.evaluate("calls")
-        )
-        click("save")
-        assert "Verified" in status()
-        click("another")
-        assert page.locator("#device").is_disabled()
+        click("add")
+        page.fill("#label", " speed ")
+        click("learn")
+        assert "already" in status()
         page.fill("#label", "Timer")
+        pick("buttonIcon", "mdi:timer")
+        click("learn")
+        assert "captured" in status()
+        assert page.evaluate("panel.scrollWidth<=panel.clientWidth")
+        snap("buttons")
+        assert not any("create" in m["type"] for m in page.evaluate("calls"))
+        page.evaluate('mode="unregistered"')
+        click("save")
+        assert "Buttons saved" in status()
+        page.evaluate('mode="ready"')
+        click("icons")
+        assert "hid" in status()
+        calls = page.evaluate("calls")
+        assert calls[2]["session"] == calls[3]["session"]
+        assert len([m for m in calls if "create" in m["type"]]) == 1
+        assert calls[-3]["keys"] == [
+            dict(label=k, code='{"pwm":26,"pulse":"1,2"}') for k in ("Speed", "Timer")
+        ]
+        assert calls[-1]["changes"] == [
+            dict(icon="mdi:fan"),
+            dict(key_name="canonical-0", icon="mdi:fan"),
+            dict(key_name="canonical-1", icon="mdi:timer"),
+        ]
+        assert calls[-1] == calls[-2]
+        click("another")
+        page.fill("#label", "Oscillate")
         click("learn")
         click("save")
-        calls = page.evaluate("calls")
-        assert calls[-1]["remote_device_id"] == "new" and calls[-1]["label"] == "Timer"
-        assert calls[2]["session"] == calls[3]["session"]
-        assert [m["type"].split("/", 1)[1] for m in calls] == [
-            "hub",
-            "hub",
-            "learn",
-            "learn/stop",
-            "learn",
-            "learn",
-            "remote/create",
-            "learn",
-            "key/save",
-        ]
+        assert "Verified" in status()
+        assert page.evaluate("calls.at(-1).remote_device_id") == "new"
+        click("reload")
+        click("existing")
+        page.locator("#remote").select_option("box")
+        page.locator("summary").click()
+        snap("existing")
+        click("export")
+        assert page.evaluate("calls.at(-1).type") == "tapo_ir/wig"
+        snap("hair")
+        click("copy")
+        assert "kitchen-box.json" in page.locator("#summary").text_content()
+        assert page.evaluate("calls.at(-1).type") == "hair/wigs/upload"
+        click("dismiss")
+        click("saved0")
+        click("automatic")
+        click("icons")
+        assert page.evaluate("calls.at(-1).changes") == [{"key_name": "menu", "icon": ""}]
+        click("next")
+        page.fill("#label", "menu")
+        click("learn")
+        assert "already" in status()
+        page.fill("#label", "Home")
+        if len(sys.argv) <= 2:
+            pick("buttonIcon", "phu:living-room")
+        click("learn")
+        click("save")
+        assert "Verified" in status()
+        assert (
+            page.evaluate("calls.filter(c=>c.type.endsWith('key/save')).at(-1).remote_device_id")
+            == "box"
+        )
+        assert len(page.evaluate("calls.filter(c=>c.type.endsWith('remote/create'))")) == 1
         click("another")
         page.fill("#label", "Light")
+        pick("buttonIcon", "mdi:timer")
+        click("learn")
+        click("add")
+        page.fill("#label", "Failure")
+        click("learn")
+        click("save")
+        assert "1 of 2 confirmed" in status()
+        assert page.evaluate("calls.at(-1).changes") == [
+            {"key_name": "new-key", "icon": "mdi:timer"}
+        ]
+        click("reload")
+        click("existing")
+        click("next")
+        page.fill("#label", "Source")
         page.evaluate('mode="stop"')
         click("learn")
         page.evaluate('panel.route={path:"/"}')
         assert page.evaluate("calls.at(-1).type") == "tapo_ir/learn/stop"
         assert not errors, errors
         print(width, "passed")
+        page.close()
     browser.close()

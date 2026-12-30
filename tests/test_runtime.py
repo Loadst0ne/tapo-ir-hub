@@ -132,7 +132,7 @@ def load_runtime():
     module("homeassistant.config_entries", ConfigEntry=object, ConfigEntryState=EntryState,
            SIGNAL_CONFIG_ENTRY_CHANGED="entry_changed", ConfigEntryChange=SimpleNamespace(UPDATED="updated"),
            ConfigFlow=Flow, OptionsFlow=Flow, ConfigFlowResult=dict)
-    module("homeassistant.const", Platform=SimpleNamespace(BUTTON="button", CLIMATE="climate", REMOTE="remote", SENSOR="sensor"),
+    module("homeassistant.const", Platform=SimpleNamespace(INFRARED="infrared", BUTTON="button", CLIMATE="climate", REMOTE="remote", SENSOR="sensor"),
            ATTR_TEMPERATURE="temperature", UnitOfTemperature=SimpleNamespace(CELSIUS="C"),
            EVENT_HOMEASSISTANT_STOP="stop")
     module("homeassistant.exceptions", HomeAssistantError=HAError, ConfigEntryAuthFailed=HAError, ConfigEntryNotReady=HAError)
@@ -151,6 +151,13 @@ def load_runtime():
     module("homeassistant.util")
     module("homeassistant.util.dt", utcnow=lambda: datetime.now(timezone.utc))
     module("homeassistant.components")
+    module("homeassistant.components.infrared",
+           InfraredEmitterEntity=type("Emitter",(),{}),
+           InfraredReceiverEntity=type("Receiver",(),{}),
+           InfraredReceivedSignal=SimpleNamespace,
+           InfraredCommand=SimpleNamespace,
+           async_get_emitters=Mock(return_value=["infrared.tweezer"]),
+           async_send_command=AsyncMock())
     module("homeassistant.components.button", ButtonEntity=type("ButtonEntity", (), {}))
     module("homeassistant.components.remote", RemoteEntity=type("RemoteEntity", (), {}))
     module("homeassistant.components.climate", ClimateEntity=ClimateEntity)
@@ -165,13 +172,14 @@ def load_runtime():
     module("voluptuous", Schema=lambda value: value,
            Required=lambda value, **kwargs: value, Optional=lambda value, **kwargs: value,
            All=lambda *args: args, Length=Mock(), Coerce=Mock(), Range=Mock())
-    module("homeassistant.helpers.config_validation", string=str, boolean=bool, ensure_list=list)
+    module("homeassistant.helpers.service", async_register_admin_service=Mock())
+    module("homeassistant.helpers.config_validation", entity_id=str, string=str, boolean=bool, ensure_list=list)
     module("homeassistant.components.websocket_api", ActiveConnection=object,
            require_admin=lambda fn: fn, websocket_command=lambda schema: lambda fn: fn,
            async_response=lambda fn: fn)
     modules = {
         name: importlib.import_module(f"{PACKAGE}.{name}")
-        for name in ("api", "shared_api", "coordinator", "button", "remote", "climate", "config_flow", "websocket")
+        for name in ("api", "shared_api", "coordinator", "button", "remote", "climate", "config_flow", "websocket", "infrared", "waveforms")
     }
     module(f"{PACKAGE}.frontend", async_register_frontend=AsyncMock())
     spec = importlib.util.spec_from_file_location(f"{PACKAGE}.lifecycle", ROOT / "__init__.py")
@@ -467,6 +475,159 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         coordinator.manager.async_capture_signal.assert_not_awaited()
         coordinator.manager.async_create_remote.assert_not_awaited()
 
+    def test_native_ir_exact_period_round_trip(self):
+        wf = runtime.waveforms
+        for pwm in (24, 26):
+            raw = {"pwm": pwm, "pulse": "9000,4500,560,560,560,99000"}
+            hz, timings = wf.decode_signal(raw)
+            self.assertEqual(timings, [9000, -4500, 560, -560, 560, -99000])
+            self.assertEqual(wf.encode_signal(hz, timings), {"data": raw})
+        for hz, values in [
+            (0, [1, -2, 3]),
+            (38000, [1, 2, 3]),
+            (38000, [1, 0, 3]),
+            (38000, [1, -2, 3000000]),
+            (38000, [True, -1, 2]),
+        ]:
+            with self.assertRaises(ValueError):
+                wf.encode_signal(hz, values)
+
+    def test_wig_only_exports_portable_signals(self):
+        buttons = [dict(name=n, label="Speed") for n in ("a", "b", "c", "d")]
+        raw = [
+            dict(name=n, pwm=26, pulse=p)
+            for n, p in zip("abcd", ["9000,4500,560", "9000,4500,564,10000", None, "opaque"])
+        ]
+        report = runtime.waveforms.wig_export(
+            {"name": "Kitchen fan", "keys": buttons}, {"key_list": raw}
+        )
+        self.assertEqual(report["wig"]["format"], "hair-wig/3")
+        self.assertEqual(len(report["skipped"]), 2)
+        signals = report["wig"]["signals"]
+        self.assertEqual([s["alias"] for s in signals], ["Speed", "Speed (2)"])
+        self.assertEqual(signals[0]["pronto"], "0000 006C 0002 0000 0159 00AD 0015 0000")
+        self.assertNotIn("pulse", repr(report["wig"]))
+
+    async def test_native_emitter_no_repeat_or_send_while_busy(self):
+        c = self.coordinator()
+        c.last_update_success = True
+        c.api.async_query_hub = AsyncMock(return_value={})
+        emitter = runtime.infrared.TapoEmitter(c)
+        cmd = SimpleNamespace(
+            modulation=38000, repeat_count=2, get_raw_timings=lambda: [9000, -4500, 560]
+        )
+        await emitter.async_send_command(cmd)
+        c.api.async_query_hub.assert_awaited_once_with(
+            "sendIrCmd", {"data": {"pwm": 26, "pulse": "9000,4500,560"}}
+        )
+        async with c.manager._lock:
+            with self.assertRaises(HAError):
+                await emitter.async_send_command(cmd)
+        c.using_cached_data = True
+        with self.assertRaises(HAError):
+            await emitter.async_send_command(cmd)
+        self.assertEqual(c.api.async_query_hub.await_count, 1)
+
+    async def test_native_receive_only_publishes_explicit_capture(self):
+        c = self.coordinator()
+        c.last_update_success = True
+        c.ir_receiver = rx = runtime.infrared.TapoReceiver(c)
+        rx._handle_received_signal = Mock()
+        c.api.async_query_hub = AsyncMock(
+            side_effect=[{}, {"recv_status": 0, "pwm": 26, "pulse": "9000,4500,560"}, {}] * 2
+        )
+        c.api.async_query_hub.assert_not_awaited()
+        await c.manager.async_capture_signal(None, 5, session="wizard")
+        rx._handle_received_signal.assert_not_called()
+        await runtime.button.TapoListenButton(c).async_press()
+        rx._handle_received_signal.assert_called_once()
+        self.assertEqual(rx._handle_received_signal.call_args.args[0].timings, [9000, -4500, 560])
+        self.assertEqual(c.api.async_query_hub.await_args.args, ("stopIrReceiveMode",))
+
+    async def test_pluck_routes_only_to_requested_observer(self):
+        c = self.coordinator()
+        c.last_update_success = True
+        c.data = {"fan": {"keys": [dict(name="key1", id=7, label="Speed", slug="speed")]}}
+        raw = dict(
+            device_id="fan", key_list=[dict(name="key1", id=7, pwm=26, pulse="9000,4500,560")]
+        )
+        c.api.async_get_raw_remote = AsyncMock(return_value=raw)
+        c.api.async_query_hub = AsyncMock()
+        c.api.async_fire = AsyncMock()
+        with patch.object(runtime.remote.ir, "async_send_command", new_callable=AsyncMock) as send:
+            await runtime.remote.async_replay(c, "fan", "Speed", "infrared.tweezer")
+            self.assertEqual(send.await_args.args[1], "infrared.tweezer")
+            self.assertEqual(send.await_args.args[2].get_raw_timings(), [9000, -4500, 560])
+            with self.assertRaises(HAError):
+                await runtime.remote.async_replay(c, "fan", "Speed", "infrared.unrelated")
+            raw["key_list"][0]["pulse"] = None
+            with self.assertRaises(HAError):
+                await runtime.remote.async_replay(c, "fan", "Speed", "infrared.tweezer")
+            send.assert_awaited_once()
+        c.api.async_query_hub.assert_not_awaited()
+        c.api.async_fire.assert_not_awaited()
+
+    async def test_hub_icons_are_scoped_and_do_not_expose_signals(self):
+        c = self.coordinator()
+        c.data = {
+            "fan": {
+                "name": "Kitchen fan",
+                "keys": [
+                    {
+                        "id": 7,
+                        "name": "speed",
+                        "label": "Speed",
+                        "icon": "mdi:fan",
+                        "pulse": "private",
+                    },
+                    {"id": -1, "name": "timer", "label": "Timer", "icon": "mdi:timer"},
+                ],
+            }
+        }
+        registry = Mock()
+        entities = {
+            eid: SimpleNamespace(entity_id=eid, config_entry_id="ir", icon=None)
+            for eid in ("remote.fan_remote", "button.fan_key_7", "button.fan_key_timer")
+        }
+        registry.async_get_entity_id.side_effect = lambda domain, platform, uid: f"{domain}.{uid}"
+        registry.async_get.side_effect = entities.get
+        registry.async_update_entity.side_effect = lambda eid, icon: setattr(
+            entities[eid], "icon", icon
+        )
+        ws = runtime.websocket
+        connection = Mock()
+        changes = [
+            {"icon": "phu:fan"},
+            {"key_name": "speed", "icon": "mdi:fan-speed-3"},
+            {"key_name": "timer", "icon": "mdi:clock"},
+        ]
+        message = {"id": 1, "entry_id": "ir", "remote_device_id": "fan", "changes": changes}
+        with (
+            patch.object(ws.er, "async_get", return_value=registry),
+            patch.object(ws, "_entry_coordinator", return_value=c),
+        ):
+            await ws.ws_set_icons(None, connection, message)
+            connection.send_result.assert_called_once_with(1, {"updated": 3})
+            view = ws._remote_choices(None, c)[0]
+            self.assertEqual(view["icon"], "phu:fan")
+            self.assertEqual([k["icon"] for k in view["buttons"]], ["mdi:fan-speed-3", "mdi:clock"])
+            self.assertNotIn("private", repr(view))
+            await ws.ws_set_icons(None, connection, {**message, "changes": [{"icon": ""}]})
+            self.assertIsNone(entities["remote.fan_remote"].icon)
+            registry.async_update_entity.reset_mock()
+            await ws.ws_set_icons(None, connection, {**message, "remote_device_id": "other"})
+            await ws.ws_set_icons(
+                None,
+                connection,
+                {**message, "changes": changes + [{"key_name": "wrong", "icon": ""}]},
+            )
+            await ws.ws_set_icons(None, connection, {**message, "changes": changes + changes})
+            self.assertEqual(connection.send_error.call_count, 3)
+            entities["button.fan_key_7"].config_entry_id = "another"
+            self.assertIsNone(ws._icon_targets(None, c, "fan", changes))
+            self.assertIsNone(ws._remote_choices(None, c)[0]["buttons"][0]["icon"])
+            registry.async_update_entity.assert_not_called()
+
     async def test_kitchen_learn_save_and_discover_child_over_shared_parent(self):
         # Synthetic parent with the same two IR child types and an unrelated sensor.
         # Every mutation is invisible until the next explicit parent refresh.
@@ -495,7 +656,9 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             calls.append(method)
             if method == "setKeyInfo":
                 self.assertEqual(retry_count, 0)
-                raw["new"].update(key_list=args["edit_key_list"], key_sum=1)
+                keys = raw["new"].setdefault("key_list", [])
+                keys.extend(args["edit_key_list"])
+                raw["new"]["key_sum"] = len(keys)
             elif method == "setDeviceInfo":
                 raw["new"].update(args)
             elif method in ("get_device_info", "getKeyListInfo"):
@@ -541,16 +704,21 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         capture = await c.manager.async_capture_signal(None, 5, session="kitchen")
         self.assertEqual(calls, ["startIrReceiveMode", "getIrReceiveStatus", "stopIrReceiveMode"])
         self.assertEqual(raw, original)
+        first = {"label": "Speed", "code": capture["code"]}
+        with self.assertRaisesRegex(HAError, "different name"):
+            await c.manager.async_create_remote("Fan", [first, {**first, "label": " speed "}])
+        self.assertNotIn("addIrRemoteDevice", calls)
         result = await c.manager.async_create_remote(
-            "Fan", [{"label": "Speed", "code": capture["code"]}]
+            "Fan", [first, {"label": "Timer", "code": capture["code"]}]
         )
+        self.assertEqual(len(result["keys"]), 2)
         self.assertTrue(result["keys"][0]["waveform_verified"])
         await c.async_refresh_after_mutation(fresh_parent=True)
-        self.assertEqual(parent.async_refresh.await_count, 3)
+        self.assertEqual(parent.async_refresh.await_count, 4)
         self.assertEqual(set(c.data), {"tv", "box", "new"})
         self.assertEqual({k: raw[k] for k in original}, original)
         self.assertEqual(base64.b64decode(raw["new"]["nickname"]), b"Fan")
-        self.assertEqual(c.data["new"]["keys"][0]["label"], "Speed")
+        self.assertEqual([k["label"] for k in c.data["new"]["keys"]], ["Speed", "Timer"])
         self.assertEqual(
             runtime.button.child_device_info(c, c.data["new"])["via_device"], ("tplink", "hub")
         )

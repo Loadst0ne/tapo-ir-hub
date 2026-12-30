@@ -6,6 +6,7 @@ import json
 import logging
 from typing import Any
 
+import voluptuous as vol
 from homeassistant.config_entries import (
     SIGNAL_CONFIG_ENTRY_CHANGED,
     ConfigEntry,
@@ -14,9 +15,15 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    ConfigEntryNotReady,
+    HomeAssistantError,
+)
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers import service
 from homeassistant.helpers.device_registry import DeviceEntry
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import entity_sources
@@ -43,6 +50,7 @@ from .const import (
 from .coordinator import TapoIrCoordinator
 from .frontend import async_register_frontend
 from .migration import find_sidecar_entity
+from .remote import async_replay
 from .shared_api import TapoIrSharedApi
 from .websocket import async_register_websocket_api
 
@@ -65,10 +73,54 @@ def _parse_overrides(raw: str | dict[str, Any] | None) -> dict[str, str]:
     return {str(key): str(value) for key, value in parsed.items()}
 
 
+async def _async_send_learned(call) -> None:
+    """Resolve exactly one enabled Tapo remote on the requesting server."""
+
+    hass = call.hass
+    entity_id = call.data["entity_id"][0]
+    item = er.async_get(hass).async_get(entity_id)
+    if (
+        not item
+        or item.platform != DOMAIN
+        or item.disabled_by
+        or not entity_id.startswith("remote.")
+        or not item.config_entry_id
+    ):
+        raise HomeAssistantError("Select an enabled Tapo IR remote")
+    entry = hass.config_entries.async_get_entry(item.config_entry_id)
+    if (
+        not entry
+        or entry.domain != DOMAIN
+        or entry.disabled_by
+        or entry.state is not ConfigEntryState.LOADED
+    ):
+        raise HomeAssistantError("Tapo IR hub is not loaded")
+    coordinator = entry.runtime_data
+    device_id = item.unique_id.removesuffix("_remote")
+    if item.unique_id != f"{device_id}_remote" or device_id not in (coordinator.data or {}):
+        raise HomeAssistantError("Remote is unavailable on this hub")
+    await async_replay(coordinator, device_id, call.data["command"], call.data["emitter_entity_id"])
+
+
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Register the bundled utility card and admin websocket API."""
     await async_register_frontend(hass)
     async_register_websocket_api(hass)
+    service.async_register_admin_service(
+        hass,
+        DOMAIN,
+        "send_learned_ir_command",
+        _async_send_learned,
+        schema=vol.Schema(
+            {
+                vol.Required("entity_id"): vol.All(
+                    cv.ensure_list, [cv.entity_id], vol.Length(min=1, max=1)
+                ),
+                vol.Required("command"): vol.All(cv.string, vol.Length(min=1, max=255)),
+                vol.Required("emitter_entity_id"): cv.entity_id,
+            }
+        ),
+    )
 
     @callback
     def _async_parent_entry_changed(

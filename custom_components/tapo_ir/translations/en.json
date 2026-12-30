@@ -71,6 +71,9 @@
     "button": {
       "rescan_devices": {
         "name": "Rescan devices"
+      },
+      "listen_once": {
+        "name": "Listen for one IR signal (30 s)"
       }
     },
     "sensor": {
@@ -85,12 +88,36 @@
       "air_conditioner": {
         "name": "Air conditioner"
       }
+    },
+    "infrared": {
+      "emitter": {
+        "name": "IR emitter"
+      },
+      "receiver": {
+        "name": "IR receiver (manual)"
+      }
     }
   },
   "issues": {
     "shared_parent_unavailable": {
       "title": "TP-Link hub unavailable",
       "description": "Tapo IR Hub has been unable to refresh {hub} through its owning TP-Link integration for at least 10 minutes. Cached IR commands were retained during brief interruptions. Check the hub's power and network connection; Tapo IR will recover automatically when the parent hub responds."
+    }
+  },
+  "services": {
+    "send_learned_ir_command": {
+      "name": "Send learned IR command",
+      "description": "Replay a stored button through the chosen emitter. A hardware target transmits immediately.",
+      "fields": {
+        "command": {
+          "name": "Command",
+          "description": "Protocol name or unique button label."
+        },
+        "emitter_entity_id": {
+          "name": "Infrared emitter",
+          "description": "Choose the HAIR Tweezer for capture without physical transmission."
+        }
+      }
     }
   }
 }

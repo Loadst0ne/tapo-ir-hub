@@ -61,6 +61,7 @@ class TapoIrCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         self.parent_failure_count = 0
         self.parent_unavailable_since: datetime | None = None
         self.last_parent_error_type: str | None = None
+        self.ir_receiver = None
         self.using_cached_data = False
         self.command_count = 0
         self.command_failure_count = 0

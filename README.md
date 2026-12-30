@@ -62,10 +62,23 @@ Repeat the setup flow for each IR hub.
 
 1. As an administrator, open **Settings → Devices & services → Tapo IR Hub** and choose the physical hub. If two devices have the same name, use the one with **Rescan devices**.
 2. Select **Visit** to open **Add Connected Device**. The page uses this hub only.
-3. Name the device and its first button. Select **Learn IR code** and press that button once while aiming the remote at the hub. The listening window lasts 30 seconds. Use **Stop learning** to cancel.
-4. Select **Save device** after capture. **Learn another button** adds to the same remote. **Back to hub** returns to the device page where the remote appears under **Connected devices**.
+3. Choose **New device** and enter a name, or **Existing device** and select a remote on this hub. Choose a device icon if you like.
+4. Continue to **Buttons**. Name the button and optionally choose its own icon. Select **Learn IR code** and press the physical button once. Listening stops after one capture or 30 seconds. **Stop learning** cancels it.
+5. Use **Add another button** to repeat. You can edit earlier drafts or discard an extra draft. Keep the tab open until you save.
+6. Choose **Save device** or **Save buttons**. The wizard checks the hub's response and tells you if the firmware withheld the pulse data. On existing devices, buttons save separately. Check the confirmed count and rescan before repeating an interrupted save. **Retry icons** only retries Home Assistant metadata.
 
-Learning only fills a draft. Saving writes to the physical hub and checks the stored button and remote name. Some firmware confirms the label but withholds pulse data. The page distinguishes that case. Check the inventory before repeating a save if confirmation fails.
+Both icon fields open a scrollable grid. Search by name, keyword or prefix. The picker uses this server's Material Design index and loaded custom packs providing `getIconList()`. Open your dashboard first if it loads a custom pack only on demand. Choose **Use automatic icon** to remove an override.
+
+Home Assistant stores the device icon on the primary `remote` entity and each button icon on its `button` entity. The device record has no separate icon field. Use **Existing device → Existing buttons** to change icons and **Save icons** without learning or transmitting.
+
+### Use a hub with HAIR
+
+Both shared and direct connections expose native infrared entities. HAIR is optional. See [HAIR interoperability](COMPATIBILITY.md#hair-interoperability) for tested versions and limitations.
+
+- To send from HAIR, choose the physical hub's **IR emitter**. Hardware playback is experimental. A real emitter can operate appliances immediately.
+- To copy a remote, choose **Existing device → Share with HAIR** or use the same option after saving a device. Review the buttons and skipped signals. **Copy to HAIR** saves a separate Wig in HAIR's Wigs library. Create a device there using that Wig and select the correct hub as its emitter. **Download Wig** also works without HAIR installed. Protect that file like a copy of the remote.
+- Each import is a snapshot. It carries names and portable signals. Tapo entity IDs, icons, automations and AC state stay on the Tapo side. Importing twice can create two copies.
+- To receive, select **IR receiver (manual)** in HAIR. On the Tapo hub page, press **Listen for one IR signal (30 s)** and press a physical remote button once. Received signals can trigger subscribed automations. The wizard keeps its own learning sessions private.
 
 ### Temporarily unplugging a hub
 
