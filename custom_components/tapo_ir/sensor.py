@@ -88,3 +88,28 @@ class TapoIrLastScanSensor(_TapoIrHubSensor):
     @property
     def native_value(self):
         return self.coordinator.last_scan
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        """Expose resilience and command-path health without extra entities."""
+        return {
+            "using_cached_data": self.coordinator.using_cached_data,
+            "consecutive_parent_failures": self.coordinator.parent_failure_count,
+            "parent_unavailable_since": (
+                self.coordinator.parent_unavailable_since.isoformat()
+                if self.coordinator.parent_unavailable_since is not None
+                else None
+            ),
+            "last_parent_error_type": self.coordinator.last_parent_error_type,
+            "command_count_since_load": self.coordinator.command_count,
+            "command_failure_count_since_load": self.coordinator.command_failure_count,
+            "last_command_at": (
+                self.coordinator.last_command_at.isoformat()
+                if self.coordinator.last_command_at is not None
+                else None
+            ),
+            "last_command_success": self.coordinator.last_command_success,
+            "last_command_latency_ms": self.coordinator.last_command_latency_ms,
+            "last_command_error_type": self.coordinator.last_command_error_type,
+            "command_confirmation_scope": "hub_protocol_acknowledgement_only",
+        }

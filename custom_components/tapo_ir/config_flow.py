@@ -1,4 +1,5 @@
 """Config and options flows for Tapo IR Hub."""
+
 from __future__ import annotations
 
 import json
@@ -6,7 +7,6 @@ import logging
 from typing import Any
 
 import voluptuous as vol
-
 from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
@@ -18,10 +18,10 @@ from homeassistant.helpers.selector import (
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
+    SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
-    SelectOptionDict,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
@@ -29,6 +29,8 @@ from homeassistant.helpers.selector import (
 
 from .api import TapoIrApi, TapoIrAuthError, TapoIrError
 from .const import (
+    CONF_AC_POWER,
+    CONF_AC_SWING,
     CONF_CONNECTION_MODE,
     CONF_HOST,
     CONF_NAME_OVERRIDES,
@@ -87,6 +89,24 @@ def _options_schema() -> vol.Schema:
                     unit_of_measurement="s",
                 )
             ),
+            vol.Required(CONF_AC_POWER): SelectSelector(
+                SelectSelectorConfig(
+                    options=[
+                        SelectOptionDict(value="native", label="Native H110 (integer power)"),
+                        SelectOptionDict(value="dual", label="Compatibility (power + on)"),
+                    ],
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            vol.Required(CONF_AC_SWING): SelectSelector(
+                SelectSelectorConfig(
+                    options=[
+                        SelectOptionDict(value="legacy", label="Original (Auto 0, Fixed 1)"),
+                        SelectOptionDict(value="vane", label="Vane (Swing 0, Auto 1)"),
+                    ],
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
+            ),
             vol.Optional(CONF_NAME_OVERRIDES): TextSelector(
                 TextSelectorConfig(type=TextSelectorType.TEXT, multiline=True)
             ),
@@ -94,9 +114,7 @@ def _options_schema() -> vol.Schema:
     )
 
 
-def _shared_schema(
-    hubs: list[SharedHub], *, include_direct: bool = True
-) -> vol.Schema:
+def _shared_schema(hubs: list[SharedHub], *, include_direct: bool = True) -> vol.Schema:
     options = [
         SelectOptionDict(
             value=hub.entry_id,
@@ -153,9 +171,7 @@ class TapoIrConfigFlow(ConfigFlow, domain=DOMAIN):
 
     VERSION = 2
 
-    async def async_step_user(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         hubs = discover_shared_hubs(self.hass)
         if not hubs:
             return await self.async_step_direct(user_input)
@@ -184,9 +200,7 @@ class TapoIrConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=_shared_schema(hubs),
         )
 
-    async def async_step_direct(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_direct(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         if user_input is not None and CONF_HOST in user_input:
             try:
@@ -210,15 +224,11 @@ class TapoIrConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
         return self.async_show_form(
             step_id="direct",
-            data_schema=self.add_suggested_values_to_schema(
-                _connection_schema(), user_input or {}
-            ),
+            data_schema=self.add_suggested_values_to_schema(_connection_schema(), user_input or {}),
             errors=errors,
         )
 
-    async def async_step_reauth(
-        self, entry_data: dict[str, Any]
-    ) -> ConfigFlowResult:
+    async def async_step_reauth(self, entry_data: dict[str, Any]) -> ConfigFlowResult:
         if entry_data.get(CONF_CONNECTION_MODE) == CONNECTION_MODE_SHARED:
             return self.async_abort(reason="reauth_not_required")
         return await self.async_step_reauth_confirm()
@@ -245,9 +255,7 @@ class TapoIrConfigFlow(ConfigFlow, domain=DOMAIN):
             suggested.update(user_input)
         return self.async_show_form(
             step_id="reauth_confirm",
-            data_schema=self.add_suggested_values_to_schema(
-                _credentials_schema(), suggested
-            ),
+            data_schema=self.add_suggested_values_to_schema(_credentials_schema(), suggested),
             errors=errors,
             description_placeholders={CONF_HOST: entry.data.get(CONF_HOST, "")},
         )
@@ -260,9 +268,7 @@ class TapoIrConfigFlow(ConfigFlow, domain=DOMAIN):
             hubs = discover_shared_hubs(self.hass)
             if user_input is not None:
                 selected = user_input[CONF_TPLINK_ENTRY_ID]
-                hub = next(
-                    (item for item in hubs if item.entry_id == selected), None
-                )
+                hub = next((item for item in hubs if item.entry_id == selected), None)
                 if hub is None:
                     return self.async_show_form(
                         step_id="reconfigure",
@@ -329,19 +335,18 @@ class TapoIrConfigFlow(ConfigFlow, domain=DOMAIN):
 class TapoIrOptionsFlow(OptionsFlow):
     """Configure scan interval and explicit remote-name overrides."""
 
-    async def async_step_init(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
-            if error := _validate_overrides(
-                user_input.get(CONF_NAME_OVERRIDES, "")
-            ):
+            if error := _validate_overrides(user_input.get(CONF_NAME_OVERRIDES, "")):
                 errors["base"] = error
             else:
                 return self.async_create_entry(
                     title="",
                     data={
+                        **self.config_entry.options,
+                        CONF_AC_POWER: user_input[CONF_AC_POWER],
+                        CONF_AC_SWING: user_input[CONF_AC_SWING],
                         CONF_SCAN_INTERVAL: int(user_input[CONF_SCAN_INTERVAL]),
                         CONF_NAME_OVERRIDES: (
                             user_input.get(CONF_NAME_OVERRIDES, "") or ""
@@ -349,19 +354,17 @@ class TapoIrOptionsFlow(OptionsFlow):
                     },
                 )
         suggested = {
+            CONF_AC_POWER: self.config_entry.options.get(CONF_AC_POWER, "native"),
+            CONF_AC_SWING: self.config_entry.options.get(CONF_AC_SWING, "legacy"),
             CONF_SCAN_INTERVAL: self.config_entry.options.get(
                 CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
             ),
-            CONF_NAME_OVERRIDES: self.config_entry.options.get(
-                CONF_NAME_OVERRIDES, ""
-            ),
+            CONF_NAME_OVERRIDES: self.config_entry.options.get(CONF_NAME_OVERRIDES, ""),
         }
         if user_input:
             suggested.update(user_input)
         return self.async_show_form(
             step_id="init",
-            data_schema=self.add_suggested_values_to_schema(
-                _options_schema(), suggested
-            ),
+            data_schema=self.add_suggested_values_to_schema(_options_schema(), suggested),
             errors=errors,
         )

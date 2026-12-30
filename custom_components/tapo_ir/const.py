@@ -6,7 +6,7 @@ from typing import Final
 from homeassistant.const import Platform
 
 DOMAIN: Final = "tapo_ir"
-INTEGRATION_VERSION: Final = "2.1.0"
+INTEGRATION_VERSION: Final = "2.3.0rc1"
 
 PLATFORMS: list[Platform] = [
     Platform.BUTTON,
@@ -28,12 +28,21 @@ CONNECTION_MODE_SHARED: Final = "shared"
 DIRECT_CONNECTION_OPTION: Final = "__direct__"
 
 # Options keys.
+CONF_AC_POWER: Final = "ac_power_format"
+CONF_AC_SWING: Final = "ac_swing_mapping"
 CONF_SCAN_INTERVAL: Final = "scan_interval"
 CONF_NAME_OVERRIDES: Final = "name_overrides"
 
 # Default re-query interval (seconds) for the background async task.
 DEFAULT_SCAN_INTERVAL: Final = 300
 MIN_SCAN_INTERVAL: Final = 30
+
+# A shared core TP-Link coordinator can miss an occasional poll without the IR
+# inventory or stored commands actually disappearing.  Keep cached entities
+# available during short transport interruptions and create a Repair only for a
+# sustained parent outage.
+SHARED_PARENT_MIN_FAILURES: Final = 3
+SHARED_PARENT_REPAIR_DELAY_SECONDS: Final = 600
 
 # Manufacturer/model strings shown in the device registry.
 MANUFACTURER: Final = "TP-Link"

@@ -57,7 +57,9 @@
         "description": "Set the refresh interval and optional JSON device-name overrides.",
         "data": {
           "scan_interval": "Refresh interval (seconds)",
-          "name_overrides": "Name overrides (JSON, optional)"
+          "name_overrides": "Name overrides (JSON, optional)",
+          "ac_power_format": "AC power command format",
+          "ac_swing_mapping": "AC swing controls"
         }
       }
     },
@@ -88,7 +90,7 @@
   "issues": {
     "shared_parent_unavailable": {
       "title": "TP-Link hub unavailable",
-      "description": "Tapo IR Hub cannot refresh {hub} because its owning TP-Link integration entry is unavailable. Check the hub's power and network connection, then reload the TP-Link entry. Tapo IR entities will recover automatically when the parent hub becomes available."
+      "description": "Tapo IR Hub has been unable to refresh {hub} through its owning TP-Link integration for at least 10 minutes. Cached IR commands were retained during brief interruptions. Check the hub's power and network connection; Tapo IR will recover automatically when the parent hub responds."
     }
   }
 }

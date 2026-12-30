@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.3.0rc1 • Unreleased
+
+- Bundle transparent H110 icons and add an admin-only **Visit** page for learning a remote directly from a hub.
+- Support first setup on an empty shared H110. Scope capture cancellation to one session, handle paused entries, and link learned remotes to the correct IR device in split Home Assistant registries.
+- Use passive shared inventory updates and explicit fresh transaction reads. Retrieve stored pulses on demand with bounded pagination, caching and forced verification for edits.
+- Add local command diagnostics, parent failure tracking and delayed recovery warnings.
+- Combine AC mode, fan, vane, button identifier and transient Mitsubishi profile support. Review [power and swing settings](README.md#ac-climate-control) before upgrading.
+- Preserve the plugp100 factory fallback for 5.1, 5.2 and 6.x layouts.
+
 ## 2.1.0 - 2026-09-05
 
 ### Fixed

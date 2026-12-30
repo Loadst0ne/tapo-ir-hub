@@ -1,6 +1,8 @@
 """Adapter for Home Assistant's already-authenticated core TP-Link session."""
+
 from __future__ import annotations
 
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
@@ -8,13 +10,14 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant
 
-from .ac import AcStateError, build_ac_payload
+from .ac import AcStateError, build_ac_payload, build_ac_profile_payload
 from .api import (
     TapoIrConnectionError,
     extract_remote_info,
     parse_child_devices,
 )
 from .const import IR_CATEGORY
+from .key_data import async_enrich_key_data, async_with_key_data
 from .naming import decode_vendor_text
 from .protocol import ProtocolResponseError, validate_protocol_response
 
@@ -58,7 +61,7 @@ def discover_shared_hubs(hass: HomeAssistant) -> list[SharedHub]:
             _, hub = _runtime_hub(entry)
         except TapoIrConnectionError:
             continue
-        if not _ir_children(hub):
+        if not _ir_children(hub) and str(getattr(hub, "model", "")).split("(")[0].strip() != "H110":
             continue
         hub_id = str(
             getattr(hub, "device_id", None)
@@ -112,36 +115,28 @@ class TapoIrSharedApi:
     def _entry(self) -> ConfigEntry:
         entry = self._hass.config_entries.async_get_entry(self._tplink_entry_id)
         if entry is None or entry.state is not ConfigEntryState.LOADED:
-            raise TapoIrConnectionError(
-                "The selected core TP-Link hub is not loaded"
-            )
+            raise TapoIrConnectionError("The selected core TP-Link hub is not loaded")
         return entry
 
     def _resolve(self) -> tuple[Any, Any]:
         self._coordinator, self._hub = _runtime_hub(self._entry())
         return self._coordinator, self._hub
 
-    async def _async_refresh_parent(self) -> tuple[Any, Any]:
-        """Refresh the owning coordinator and reject stale cached data."""
+    def _current_parent(self) -> tuple[Any, Any]:
+        """Return the current cached parent only when its last poll succeeded."""
         coordinator, hub = self._resolve()
-        try:
-            await coordinator.async_refresh()
-        except Exception as err:
-            raise TapoIrConnectionError(
-                f"Unable to refresh the shared TP-Link hub: {err}"
-            ) from err
         if not coordinator.last_update_success:
-            raise TapoIrConnectionError(
-                f"Core TP-Link hub {self._entry().title!r} is unavailable"
-            )
-        current_coordinator, current_hub = self._resolve()
-        if current_coordinator is not coordinator:
-            raise TapoIrConnectionError("The shared TP-Link hub reloaded during refresh")
-        return current_coordinator, current_hub
+            raise TapoIrConnectionError(f"Core TP-Link hub {self._entry().title!r} is unavailable")
+        return coordinator, hub
+
+    def async_subscribe_parent(self, callback: Callable[[], None]) -> Callable[[], None]:
+        """Subscribe to the owning coordinator without adding network polls."""
+        coordinator, _ = self._resolve()
+        return coordinator.async_add_listener(callback)
 
     async def async_connect(self) -> None:
-        """Resolve the shared runtime and capture hub identity."""
-        _, hub = await self._async_refresh_parent()
+        """Resolve the loaded shared runtime and capture hub identity."""
+        _, hub = self._current_parent()
         info = getattr(hub, "_info", None) or {}
         self.hub_id = str(
             info.get("device_id")
@@ -163,28 +158,31 @@ class TapoIrSharedApi:
         )
 
     async def async_get_raw_devices(self) -> list[dict[str, Any]]:
-        """Refresh the shared coordinator and return raw IR child records."""
-        _, hub = await self._async_refresh_parent()
-        return [
-            deepcopy(getattr(child, "_info", None) or {})
-            for child in _ir_children(hub)
-        ]
+        """Force a fresh parent snapshot for an explicit management transaction."""
+        parent, _ = self._resolve()
+        await parent.async_refresh()
+        return self._cached_children()
 
-    async def async_get_raw_remote(
-        self, device_id: str
-    ) -> dict[str, Any]:
+    def _cached_children(self) -> list[dict[str, Any]]:
+        """Return IR child records already refreshed by the core coordinator."""
+        _, hub = self._current_parent()
+        return [deepcopy(getattr(child, "_info", None) or {}) for child in _ir_children(hub)]
+
+    async def async_get_raw_remote(self, device_id: str) -> dict[str, Any]:
         """Read one child directly so mutation verification bypasses caches."""
         response = await self.async_query_child(
             device_id,
             "get_device_info",
         )
-        return deepcopy(extract_remote_info(response))
+        remote = deepcopy(extract_remote_info(response))
+        remote.setdefault("device_id", device_id)
+        return await async_with_key_data(self, remote, required=True)
 
-    async def async_enumerate(
-        self, *, include_codes: bool = False
-    ) -> list[dict[str, Any]]:
+    async def async_enumerate(self, *, include_codes: bool = False) -> list[dict[str, Any]]:
         """Return every normalized child IR remote."""
-        children = await self.async_get_raw_devices()
+        children = self._cached_children()
+        if include_codes:
+            children = await async_enrich_key_data(self, children)
         return parse_child_devices(
             {"child_device_list": children},
             self.overrides,
@@ -205,13 +203,13 @@ class TapoIrSharedApi:
             response = response[method]
         return response if isinstance(response, dict) else {"result": response}
 
-    async def async_query_hub(
-        self, method: str, params: Any = None
-    ) -> dict[str, Any]:
+    async def async_query_hub(self, method: str, params: Any = None) -> dict[str, Any]:
         """Run a hub method through the core integration's protocol object."""
-        _, hub = self._resolve()
+        # Always allow cleanup if health changed during capture.
+        _, hub = self._current_parent() if method == "startIrReceiveMode" else self._resolve()
+        retry_count = 1 if method.startswith("get") else 0
         try:
-            response = await hub.protocol.query({method: params})
+            response = await hub.protocol.query({method: params}, retry_count=retry_count)
         except Exception as err:
             raise TapoIrConnectionError(
                 f"Shared TP-Link hub request {method} failed: {err}"
@@ -233,26 +231,17 @@ class TapoIrSharedApi:
         """Run a child method through the shared parent KLAP session."""
         query: dict[str, Any] = {method: params}
         if batched:
-            query = {
-                "multipleRequest": {
-                    "requests": [{"method": method, "params": params}]
-                }
-            }
-        attempts = 2 if method.startswith("get") else 1
-        last_error: Exception | None = None
-        for attempt in range(attempts):
-            child = self._child(device_id)
-            try:
-                response = await child.protocol.query(query)
-                break
-            except Exception as err:
-                last_error = err
-                if attempt + 1 < attempts:
-                    await self._async_refresh_parent()
-        else:
+            query = {"multipleRequest": {"requests": [{"method": method, "params": params}]}}
+        # Reads get one transport retry.  Writes get none: retrying a command
+        # after a lost response can emit the same IR command twice.
+        retry_count = 1 if method.startswith("get") else 0
+        child = self._child(device_id)
+        try:
+            response = await child.protocol.query(query, retry_count=retry_count)
+        except Exception as err:
             raise TapoIrConnectionError(
-                f"Shared TP-Link child request {method} failed: {last_error}"
-            ) from last_error
+                f"Shared TP-Link child request {method} failed: {err}"
+            ) from err
         try:
             validate_protocol_response(response, method)
         except ProtocolResponseError as err:
@@ -273,15 +262,37 @@ class TapoIrSharedApi:
         device_id: str,
         *,
         current_state: dict[str, int],
+        pressed_fid: int,
+        dual_power: bool = False,
     ) -> dict[str, Any]:
         """Send one complete AC state through the shared session."""
         try:
-            payload = build_ac_payload(current_state)
+            payload = build_ac_payload(
+                current_state, pressed_fid=pressed_fid, dual_power=dual_power
+            )
         except AcStateError as err:
             raise TapoIrConnectionError(str(err)) from err
-        return await self.async_query_child(
-            device_id, "sendIrCmdByStatus", payload, batched=True
-        )
+        return await self.async_query_child(device_id, "sendIrCmdByStatus", payload, batched=True)
+
+    async def async_control_ac_profile(
+        self,
+        *,
+        current_state: dict[str, int],
+        hex_data: str,
+        frequency: int,
+        pressed_fid: int | None = None,
+    ) -> dict[str, Any]:
+        """Send one complete AC state through an explicit transient profile."""
+        try:
+            payload = build_ac_profile_payload(
+                current_state,
+                hex_data=hex_data,
+                frequency=frequency,
+                pressed_fid=pressed_fid,
+            )
+        except AcStateError as err:
+            raise TapoIrConnectionError(str(err)) from err
+        return await self.async_query_hub("sendIrCmdAc", payload)
 
     async def async_close(self) -> None:
         """Leave the core integration-owned session open."""

@@ -1,4 +1,4 @@
-const CARD_VERSION = "2.1.0";
+const CARD_VERSION = "2.3.0rc1";
 const NEW_REMOTE = "__new_remote__";
 const NEW_BUTTON = "__new_button__";
 const CARD_DEFAULTS = Object.freeze({

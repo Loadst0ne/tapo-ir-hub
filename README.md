@@ -58,6 +58,19 @@ The integration supports the `plugp100` factory layouts used by versions 5.1,
 
 Repeat the setup flow for each IR hub.
 
+## Add a connected device from the hub
+
+1. As an administrator, open **Settings → Devices & services → Tapo IR Hub** and choose the physical hub. If two devices have the same name, use the one with **Rescan devices**.
+2. Select **Visit** to open **Add Connected Device**. The page uses this hub only.
+3. Name the device and its first button. Select **Learn IR code** and press that button once while aiming the remote at the hub. The listening window lasts 30 seconds. Use **Stop learning** to cancel.
+4. Select **Save device** after capture. **Learn another button** adds to the same remote. **Back to hub** returns to the device page where the remote appears under **Connected devices**.
+
+Learning only fills a draft. Saving writes to the physical hub and checks the stored button and remote name. Some firmware confirms the label but withholds pulse data. The page distinguishes that case. Check the inventory before repeating a save if confirmation fails.
+
+### Temporarily unplugging a hub
+
+Disable that hub's Tapo IR entry in **Devices & services**. In shared mode the separate TP-Link entry owns the network connection. Disable that specific parent entry too if you want to pause its retries. This also suspends any sensors paired to that parent. Pause any dedicated polling automations separately. Leave other entries alone. When the hub returns, enable the TP-Link entry first, then Tapo IR and any paused automations. Existing remotes and entity IDs stay registered.
+
 ## Home Assistant devices and entities
 
 Each physical hub provides:
@@ -182,10 +195,14 @@ Installation and configuration are documented in
 
 AC profiles expose:
 
-- Off, Cool, and Heat HVAC modes
-- Target temperature
-- Auto, Low, and High fan modes
-- Auto and Fixed swing modes
+- Off, Cool, Heat, Auto, Fan Only and Dry
+- Target temperature with in-session recall when leaving modes that use the -1 sentinel
+- Auto, Low, Medium and High fan speeds
+- Original Auto and Fixed swing controls or the alternative vane mapping
+
+Each hub's options let you choose **Native H110** (integer power) or **Compatibility** (boolean power and on, as used in 2.1.0). Native is the default in this candidate. Select Compatibility if the AC needs both fields to turn on. Changing mode from off uses the power button identifier. The integration sends one command and never tries a second format automatically.
+
+**Original** swing keeps Auto at 0 and Fixed at 1. **Vane** maps Swing to 0 and Auto to 1. Positions 2–6 depend on the appliance, and position 6 is experimental. MAX is experimental and appears only for AC profiles with the matching Mitsubishi fan table. It sends a transient profile and leaves the stored profile untouched. Choosing a regular speed clears MAX. Start with a supervised test because the hub cannot confirm physical response.
 
 IR is one-way communication, so the climate entity represents the last known
 profile state rather than measured feedback from the appliance. Ambient
@@ -213,8 +230,7 @@ retried automatically.
 ## Reliability and safety
 
 - Hub mutations are serialized per configured hub.
-- Shared IR availability follows the owning TP-Link coordinator; cached remote
-  data is never presented as healthy after a failed parent refresh.
+- Shared hubs consume the TP-Link coordinator cache for normal updates. The last scan sensor flags stale data. Learning and device creation require a healthy hub. A sustained outage triggers a Repair after at least three failed refreshes spanning ten minutes.
 - Writes are refreshed and compared with their read-back result.
 - Remote creation attempts verified cleanup of incomplete work.
 - Nested protocol failures are surfaced instead of reported as success.
@@ -222,7 +238,7 @@ retried automatically.
 - Entity states contain command identity and friendly metadata, not raw pulse
   strings.
 - The management card has no IR transmission API.
-- No telemetry is collected.
+- Local command counters and events record hub acknowledgement. No telemetry leaves Home Assistant.
 
 Config-entry diagnostics contain parent health and remote inventory while
 redacting credentials, network addresses, device identifiers, and IR
@@ -269,6 +285,7 @@ Run the focused checks:
 python -m unittest discover -s tests -v
 python -m compileall -q custom_components/tapo_ir
 node --check custom_components/tapo_ir/frontend/tapo-ir-control-card.js
+node --check custom_components/tapo_ir/frontend/tapo-ir-setup.js
 node --check lovelace/tapo-ir-card.js
 node tests/test_card.mjs
 ```
@@ -277,6 +294,8 @@ These dependency-free regression tests simulate hub and Home Assistant
 boundaries. They do not certify all firmware versions or replace testing on a
 running Home Assistant instance. The quality-scale checklist tracks remaining
 work; no official integration tier is claimed.
+
+With Python Playwright and Chromium installed, run `python tests/setup_panel_browser.py` for offline panel checks. See [the compatibility review](COMPATIBILITY.md) for the fork comparison, test scope and hardware checks.
 
 Release history and upgrade-specific details are available in
 [CHANGELOG.md](CHANGELOG.md) and the

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+from copy import deepcopy
 from datetime import datetime, timezone
 from enum import Enum, IntFlag, auto
 import importlib
@@ -23,8 +25,14 @@ class Modes(str, Enum):
     OFF = "off"
     COOL = "cool"
     HEAT = "heat"
+    AUTO = "auto"
+    FAN_ONLY = "fan_only"
+    DRY = "dry"
     HEATING = "heating"
     COOLING = "cooling"
+    IDLE = "idle"
+    FAN = "fan"
+    DRYING = "drying"
 
 
 class Features(IntFlag):
@@ -186,11 +194,11 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         api = api or SimpleNamespace(
             host="test.invalid", hub_id="hub", identifier_domain="tapo_ir",
             hub_name="Hub", hub_model="H110", hub_fw="test", async_close=AsyncMock(),
-            async_control_ac=AsyncMock(),
+            async_control_ac=AsyncMock(), async_control_ac_profile=AsyncMock(),
         )
         return runtime.coordinator.TapoIrCoordinator(
             SimpleNamespace(bus=SimpleNamespace(async_fire=Mock())),
-            SimpleNamespace(entry_id="ir"), api, 300,
+            SimpleNamespace(entry_id="ir", options={}), api, 300,
         )
 
     async def test_direct_pagination_and_duplicate_page_rejection(self):
@@ -307,11 +315,15 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_concurrent_ac_changes_preserve_both_fields(self):
         coordinator = self.coordinator()
         coordinator.data = {"ac": {"ac_state": {"P": 1, "M": 0, "T": 22, "S": 1, "D": 0}}}
+
         async def send(*args, **kwargs):
             await asyncio.sleep(0)
+
         coordinator.api.async_control_ac.side_effect = send
-        await asyncio.gather(coordinator.async_control_ac("ac", temp=24),
-                             coordinator.async_control_ac("ac", wind_speed=3))
+        await asyncio.gather(
+            coordinator.async_control_ac("ac", temp=24),
+            coordinator.async_control_ac("ac", wind_speed=3),
+        )
         state = coordinator.data["ac"]["ac_state"]
         self.assertEqual((state["T"], state["S"]), (24, 3))
 
@@ -360,7 +372,14 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(climate.hvac_action)
         coordinator.async_control_ac = AsyncMock()
         await climate.async_set_temperature(temperature=23, hvac_mode=Modes.HEAT)
-        coordinator.async_control_ac.assert_awaited_once_with("ac", temp=23, power=True, mode=1)
+        coordinator.async_control_ac.assert_awaited_once_with(
+            "ac",
+            pressed_fid=3,
+            use_mitsubishi_max=None,
+            temp=23,
+            power=True,
+            mode=1,
+        )
 
     async def test_inventory_isolates_failed_hubs(self):
         good, bad = self.coordinator(), self.coordinator()
@@ -409,9 +428,298 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         other.manager.async_stop_learning = AsyncMock(return_value=True)
         connection = SimpleNamespace(send_result=Mock(), send_error=Mock())
         with patch.object(runtime.websocket, "_entry_coordinator", return_value=selected):
-            await runtime.websocket.ws_stop_learn(object(), connection, {"id": 1, "entry_id": "selected"})
+            await runtime.websocket.ws_stop_learn(
+                object(), connection, {"id": 1, "entry_id": "selected"}
+            )
         selected.manager.async_stop_learning.assert_awaited_once()
         other.manager.async_stop_learning.assert_not_awaited()
+
+    async def test_kitchen_paused_and_stale_hub_cannot_capture_or_save(self):
+        coordinator = self.coordinator()
+        coordinator.manager.async_capture_signal = AsyncMock()
+        coordinator.manager.async_create_remote = AsyncMock()
+        entry = SimpleNamespace(
+            entry_id="kitchen",
+            domain="tapo_ir",
+            title="Kitchen Black Eye",
+            disabled_by="user",
+            state=EntryState.SETUP_RETRY,
+            runtime_data=coordinator,
+        )
+        config = SimpleNamespace(async_get_entry=lambda _: entry, async_entries=lambda _: [entry])
+        hass = SimpleNamespace(config_entries=config)
+        connection = SimpleNamespace(send_result=Mock(), send_error=Mock())
+        msg = {"id": 1, "entry_id": "kitchen", "timeout": 30, "name": "Fan", "keys": []}
+        await runtime.websocket.ws_hub(hass, connection, msg)
+        self.assertEqual(
+            connection.send_result.call_args.args[1],
+            {"name": "Kitchen Black Eye", "ready": False, "paused": True},
+        )
+        await runtime.websocket.ws_list(hass, connection, msg)
+        self.assertEqual(connection.send_result.call_args.args[1], {"hubs": [], "errors": []})
+        for disabled in ("user", None):
+            entry.disabled_by = disabled
+            entry.state = EntryState.LOADED
+            coordinator.using_cached_data = not disabled
+            await runtime.websocket.ws_learn(hass, connection, msg)
+            await runtime.websocket.ws_create_remote(hass, connection, msg)
+        self.assertEqual(connection.send_error.call_count, 4)
+        coordinator.manager.async_capture_signal.assert_not_awaited()
+        coordinator.manager.async_create_remote.assert_not_awaited()
+
+    async def test_kitchen_learn_save_and_discover_child_over_shared_parent(self):
+        # Synthetic parent with the same two IR child types and an unrelated sensor.
+        # Every mutation is invisible until the next explicit parent refresh.
+        raw = {
+            "tv": {"device_id": "tv", "model": "TV", "category": "ir.remote", "key_list": []},
+            "box": {"device_id": "box", "model": "Box", "category": "ir.remote", "key_list": []},
+            "sensor": {"device_id": "sensor", "category": "sensor"},
+        }
+        original = deepcopy(raw)
+        calls = []
+
+        async def hub_query(query, retry_count):
+            method, args = next(iter(query.items()))
+            calls.append(method)
+            if method == "getIrReceiveStatus":
+                return {method: {"recv_status": 0, "pwm": 26, "pulse": "100,200,300"}}
+            self.assertEqual(retry_count, 0)
+            if method == "addIrRemoteDevice":
+                raw["new"] = {**args, "device_id": "new"}
+                return {method: {"device_id": "new"}}
+            self.assertIn(method, ("startIrReceiveMode", "stopIrReceiveMode"))
+            return {method: {}}
+
+        async def child_query(query, retry_count):
+            method, args = next(iter(query.items()))
+            calls.append(method)
+            if method == "setKeyInfo":
+                self.assertEqual(retry_count, 0)
+                raw["new"].update(key_list=args["edit_key_list"], key_sum=1)
+            elif method == "setDeviceInfo":
+                raw["new"].update(args)
+            elif method in ("get_device_info", "getKeyListInfo"):
+                return {method: deepcopy(raw["new"])}
+            else:
+                self.fail(method)
+            return {method: {}}
+
+        hub = SimpleNamespace(
+            host="test.invalid",
+            alias="Kitchen Black Eye",
+            model="H110",
+            device_id="hub",
+            protocol=SimpleNamespace(query=hub_query),
+        )
+
+        async def refresh():
+            hub.children = [
+                SimpleNamespace(_info=deepcopy(v), protocol=SimpleNamespace(query=child_query))
+                for v in raw.values()
+            ]
+
+        await refresh()
+        parent = SimpleNamespace(
+            device=hub, last_update_success=True, async_refresh=AsyncMock(side_effect=refresh)
+        )
+        core = SimpleNamespace(
+            state=EntryState.LOADED,
+            runtime_data=SimpleNamespace(parent_coordinator=parent),
+            title="Kitchen Black Eye H110",
+            entry_id="core",
+        )
+        hass = SimpleNamespace(config_entries=SimpleNamespace(async_get_entry=lambda _: core))
+        api = runtime.shared_api.TapoIrSharedApi(hass, "core")
+        await api.async_connect()
+        c = self.coordinator(api)
+        await c.async_refresh()
+        self.assertEqual(set(c.data), {"tv", "box"})
+        parent.async_refresh.assert_not_awaited()
+        self.assertEqual(
+            runtime.button.hub_device_info(c)["configuration_url"], "homeassistant://tapo-ir/ir"
+        )
+        capture = await c.manager.async_capture_signal(None, 5, session="kitchen")
+        self.assertEqual(calls, ["startIrReceiveMode", "getIrReceiveStatus", "stopIrReceiveMode"])
+        self.assertEqual(raw, original)
+        result = await c.manager.async_create_remote(
+            "Fan", [{"label": "Speed", "code": capture["code"]}]
+        )
+        self.assertTrue(result["keys"][0]["waveform_verified"])
+        await c.async_refresh_after_mutation(fresh_parent=True)
+        self.assertEqual(parent.async_refresh.await_count, 3)
+        self.assertEqual(set(c.data), {"tv", "box", "new"})
+        self.assertEqual({k: raw[k] for k in original}, original)
+        self.assertEqual(base64.b64decode(raw["new"]["nickname"]), b"Fan")
+        self.assertEqual(c.data["new"]["keys"][0]["label"], "Speed")
+        self.assertEqual(
+            runtime.button.child_device_info(c, c.data["new"])["via_device"], ("tplink", "hub")
+        )
+        registry = Mock()
+        registry.async_get_or_create_from_info.return_value.id = "ir-hub-page"
+        with patch.object(runtime.button.dr, "async_get", return_value=registry):
+            runtime.button.register_hub(hass, c)
+        self.assertEqual(
+            runtime.button.child_device_info(c, c.data["new"])["via_device_id"], "ir-hub-page"
+        )
+        self.assertEqual(
+            registry.async_get_or_create_from_info.call_args.kwargs["config_entry_id"], "ir"
+        )
+        self.assertFalse(any(name.startswith("send") for name in calls))
+
+    async def test_parent_recovery_does_not_reenable_paused_entry(self):
+        child = SimpleNamespace(
+            data={"connection_mode": "shared", "tplink_entry_id": "core"},
+            disabled_by="user",
+            entry_id="ir",
+            state=Mock(recoverable=True),
+        )
+        parent = SimpleNamespace(domain="tplink", state=EntryState.LOADED, entry_id="core")
+        entries = SimpleNamespace(async_entries=lambda _: [child], async_schedule_reload=Mock())
+        hass = SimpleNamespace(config_entries=entries, bus=Mock())
+        with (
+            patch.object(runtime.lifecycle, "async_dispatcher_connect") as connect,
+            patch.object(runtime.lifecycle, "async_register_websocket_api"),
+            patch.object(
+                runtime.lifecycle,
+                "ConfigEntryState",
+                SimpleNamespace(LOADED=EntryState.LOADED, SETUP_IN_PROGRESS=object()),
+            ),
+        ):
+            await runtime.lifecycle.async_setup(hass, {})
+            callback = connect.call_args.args[2]
+            callback("updated", parent)
+            entries.async_schedule_reload.assert_not_called()
+            child.disabled_by = None
+            callback("updated", parent)
+            entries.async_schedule_reload.assert_called_once_with("ir")
+
+    async def test_session_isolation_and_stop_cleanup(self):
+        c = self.coordinator()
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def query(method):
+            if method == "getIrReceiveStatus":
+                started.set()
+                await release.wait()
+            return {}
+
+        c.api.async_query_hub = AsyncMock(side_effect=query)
+        task = asyncio.create_task(c.manager.async_capture_signal(None, 5, session="owner"))
+        await asyncio.wait_for(started.wait(), 1)
+        self.assertFalse(await c.manager.async_stop_learning(session="stale"))
+        self.assertTrue(await c.manager.async_stop_learning(session="owner"))
+        release.set()
+        with self.assertRaisesRegex(HAError, "stopped"):
+            await task
+        self.assertEqual(c.api.async_query_hub.call_args.args, ("stopIrReceiveMode",))
+
+    async def test_outage_cache_is_explicit_and_clears_on_recovery(self):
+        c = self.coordinator()
+        c.api.identifier_domain = "tplink"
+        c.api.async_enumerate = AsyncMock(side_effect=runtime.api.TapoIrConnectionError("offline"))
+        c.data = {"tv": {"device_id": "tv"}}
+        with self.assertLogs(runtime.coordinator._LOGGER, level="WARNING"):
+            await c.async_refresh()
+        self.assertTrue(c.using_cached_data)
+        self.assertEqual(list(c.data), ["tv"])
+        self.assertEqual(c.parent_failure_count, 1)
+        self.assertIsNone(c.last_scan)
+        c.api.async_enumerate = AsyncMock(return_value=[{"device_id": "tv"}])
+        await c.async_refresh()
+        self.assertFalse(c.using_cached_data)
+        self.assertEqual(c.parent_failure_count, 0)
+        self.assertIsNotNone(c.last_scan)
+
+    async def test_empty_h110_can_add_first_remote(self):
+        hub = SimpleNamespace(children=[], model="H110", device_id="hub", host="test.invalid")
+        entry = SimpleNamespace(
+            state=EntryState.LOADED,
+            entry_id="core",
+            title="Hub",
+            runtime_data=SimpleNamespace(parent_coordinator=SimpleNamespace(device=hub)),
+        )
+        hass = SimpleNamespace(config_entries=SimpleNamespace(async_entries=lambda _: [entry]))
+        self.assertEqual(len(runtime.shared_api.discover_shared_hubs(hass)), 1)
+        hub.model = "P100"
+        self.assertFalse(runtime.shared_api.discover_shared_hubs(hass))
+
+    async def test_mode_power_temperature_and_swing_buttons(self):
+        for mapping in ["legacy", "vane"]:
+            c = self.coordinator()
+            c.config_entry.options.update(ac_swing_mapping=mapping, ac_power_format="dual")
+            d = {
+                "device_id": "ac",
+                "name": "AC",
+                "ac_state": {"P": 0, "M": 0, "T": 22, "S": 1, "D": 0},
+            }
+            c.data = {"ac": d}
+            entity = runtime.climate.TapoIrAcClimate(c, d)
+            self.assertEqual(entity.swing_mode, "auto" if mapping == "legacy" else "swing")
+            await entity.async_set_hvac_mode(Modes.HEAT)
+            self.assertEqual(c.api.async_control_ac.call_args.kwargs["pressed_fid"], 1)
+            self.assertTrue(c.api.async_control_ac.call_args.kwargs["dual_power"])
+            for mode, action, m in [
+                (Modes.AUTO, Modes.IDLE, 2),
+                (Modes.FAN_ONLY, Modes.FAN, 3),
+                (Modes.DRY, Modes.DRYING, 4),
+            ]:
+                await entity.async_set_hvac_mode(mode)
+                self.assertEqual(entity.hvac_action, action)
+                self.assertEqual(entity._state["M"], m)
+                self.assertEqual(entity._state["T"], -1)
+                self.assertEqual(c.api.async_control_ac.call_args.kwargs["pressed_fid"], 2)
+            await entity.async_set_temperature(temperature=24)
+            await entity.async_set_hvac_mode(Modes.COOL)
+            self.assertEqual(entity._state["T"], 24)
+            await entity.async_set_temperature(temperature=21)
+            self.assertEqual(c.api.async_control_ac.call_args.kwargs["pressed_fid"], 4)
+            await entity.async_set_temperature(temperature=22)
+            self.assertEqual(c.api.async_control_ac.call_args.kwargs["pressed_fid"], 3)
+            await entity.async_set_fan_mode("medium")
+            self.assertEqual(entity._state["S"], 2)
+            await entity.async_set_swing_mode("fixed" if mapping == "legacy" else "swing")
+            self.assertEqual(
+                c.api.async_control_ac.call_args.kwargs["pressed_fid"],
+                7 if mapping == "legacy" else 6,
+            )
+            with self.assertRaises(HAError):
+                await entity.async_set_fan_mode("max")
+
+    async def test_both_adapters_support_power_formats_without_resending(self):
+        for api in (self.api(), runtime.shared_api.TapoIrSharedApi(None, "parent")):
+            for dual in (False, True):
+                api.async_query_child = AsyncMock()
+                await api.async_control_ac(
+                    "ac",
+                    current_state={"P": 1, "M": 1, "S": 2, "T": 23, "D": 0},
+                    pressed_fid=1,
+                    dual_power=dual,
+                )
+                self.assertEqual(api.async_query_child.await_count, 1)
+                data = api.async_query_child.call_args.args[2]
+                self.assertEqual("on" in data, dual)
+                self.assertIs(type(data["power"]), bool if dual else int)
+
+    async def test_profile_max_is_transient_and_resets_on_normal_fan(self):
+        c = self.coordinator()
+        profile = "AA040B10034D5000034D5001034D5002034D5003BB"
+        dev = {
+            "device_id": "ac",
+            "name": "AC",
+            "hex_data": profile,
+            "ac_state": {"P": 1, "M": 0, "T": 22, "S": 1, "D": 0},
+        }
+        c.data = {"ac": dev}
+        entity = runtime.climate.TapoIrAcClimate(c, dev)
+        await entity.async_set_fan_mode("max")
+        self.assertEqual(entity.fan_mode, "max")
+        self.assertEqual(dev["hex_data"], profile)
+        await entity.async_set_temperature(temperature=23)
+        self.assertEqual(c.api.async_control_ac_profile.await_count, 2)
+        await entity.async_set_fan_mode("high")
+        self.assertEqual(entity.fan_mode, "high")
+        self.assertFalse(c.is_mitsubishi_max_active("ac"))
 
 
 if __name__ == "__main__":

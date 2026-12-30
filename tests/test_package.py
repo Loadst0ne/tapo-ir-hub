@@ -37,6 +37,16 @@ class PackageTests(unittest.TestCase):
         )
         self.assertEqual(strings, english)
 
+    def test_brand_icons_and_setup_scope(self) -> None:
+        for name, side in [("icon.png", 256), ("icon@2x.png", 512)]:
+            png = (INTEGRATION / "brand" / name).read_bytes()
+            self.assertEqual(png[:8], bytes.fromhex("89504e470d0a1a0a"))
+            self.assertEqual(png[16:24], side.to_bytes(4, "big") * 2)
+            self.assertEqual(png[25], 6)  # truecolor + alpha
+        panel = (INTEGRATION / "frontend" / "tapo-ir-setup.js").read_text(encoding="utf8")
+        for forbidden in ("sendIrCmd", "remote.send_command", ".callService(", "remotes/list"):
+            self.assertNotIn(forbidden, panel)
+
     def test_control_card_has_no_transmit_path(self) -> None:
         card_text = (
             INTEGRATION / "frontend" / "tapo-ir-control-card.js"

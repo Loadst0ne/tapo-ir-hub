@@ -1,20 +1,22 @@
 """Transactional IR remote management with read-back verification."""
+
 from __future__ import annotations
 
 import asyncio
 import base64
 import binascii
-from collections.abc import Mapping
-from copy import deepcopy
 import hashlib
 import json
 import secrets
 import time
+from collections.abc import Mapping
+from copy import deepcopy
 from typing import Any
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 
 from .const import DOMAIN
 from .ir_code import (
@@ -64,19 +66,11 @@ def _device_id(remote: Mapping[str, Any]) -> str:
 
 
 def _configuration(remote: Mapping[str, Any]) -> dict[str, Any]:
-    return {
-        field: deepcopy(remote[field])
-        for field in _CONFIG_FIELDS
-        if field in remote
-    }
+    return {field: deepcopy(remote[field]) for field in _CONFIG_FIELDS if field in remote}
 
 
 def _snapshot(remotes: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    return {
-        _device_id(remote): _configuration(remote)
-        for remote in remotes
-        if _device_id(remote)
-    }
+    return {_device_id(remote): _configuration(remote) for remote in remotes if _device_id(remote)}
 
 
 def _fingerprint(snapshot: Mapping[str, Any]) -> str:
@@ -84,9 +78,7 @@ def _fingerprint(snapshot: Mapping[str, Any]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _find_remote(
-    remotes: list[dict[str, Any]], remote_device_id: str
-) -> dict[str, Any]:
+def _find_remote(remotes: list[dict[str, Any]], remote_device_id: str) -> dict[str, Any]:
     for remote in remotes:
         if _device_id(remote) == remote_device_id:
             return remote
@@ -98,17 +90,12 @@ def _find_key(remote: Mapping[str, Any], key_reference: str) -> dict[str, Any]:
     keys = remote.get("key_list") or []
     matches = [key for key in keys if str(key.get("name", "")).casefold() == wanted]
     if not matches:
-        matches = [
-            key for key in keys
-            if _decode_b64(key.get("display_name")).casefold() == wanted
-        ]
+        matches = [key for key in keys if _decode_b64(key.get("display_name")).casefold() == wanted]
     if len(matches) == 1:
         return deepcopy(matches[0])
     if matches:
         raise HomeAssistantError(f"Key reference {key_reference!r} is ambiguous")
-    raise HomeAssistantError(
-        f"Key {key_reference!r} was not found on {_device_id(remote)}"
-    )
+    raise HomeAssistantError(f"Key {key_reference!r} was not found on {_device_id(remote)}")
 
 
 def _key_identity(key: Mapping[str, Any]) -> tuple[Any, str]:
@@ -130,11 +117,7 @@ def _resolve_saved_key(
     if creating:
         keys = [key for key in keys if _key_identity(key) not in before_identities]
     requested_name = str(requested.get("name", "")).casefold()
-    exact_name = [
-        key
-        for key in keys
-        if str(key.get("name", "")).casefold() == requested_name
-    ]
+    exact_name = [key for key in keys if str(key.get("name", "")).casefold() == requested_name]
     if len(exact_name) == 1:
         return exact_name[0]
 
@@ -142,39 +125,28 @@ def _resolve_saved_key(
         key
         for key in keys
         if key.get("pwm") == code["pwm"]
-        and (
-            key.get("pulse") is None
-            or str(key.get("pulse")) == code["pulse"]
-        )
+        and (key.get("pulse") is None or str(key.get("pulse")) == code["pulse"])
     ]
     matching_label = [
-        key
-        for key in matching_code
-        if _decode_b64(key.get("display_name")) == display_name
+        key for key in matching_code if _decode_b64(key.get("display_name")) == display_name
     ]
     if len(matching_label) == 1:
         return matching_label[0]
 
     new_matching_keys = [
-        key
-        for key in matching_code
-        if _key_identity(key) not in before_identities
+        key for key in matching_code if _key_identity(key) not in before_identities
     ]
     if len(new_matching_keys) == 1:
         return new_matching_keys[0]
 
     raise HomeAssistantError(
-        "The hub accepted the button but its saved identity could not be "
-        "resolved unambiguously"
+        "The hub accepted the button but its saved identity could not be resolved unambiguously"
     )
 
 
 def _new_key_name(remote: Mapping[str, Any], display_name: str) -> str:
     stem = slugify(display_name)
-    existing = {
-        str(key.get("name", "")).casefold()
-        for key in remote.get("key_list") or []
-    }
+    existing = {str(key.get("name", "")).casefold() for key in remote.get("key_list") or []}
     candidate = f"custom_{stem}"
     suffix = 2
     while candidate.casefold() in existing:
@@ -215,15 +187,14 @@ def _find_created_id(response: Any) -> str | None:
 class IRTransactionManager:
     """Serialize mutations and verify every saved result from the hub."""
 
-    def __init__(
-        self, hass: HomeAssistant, api: Any, entry_id: str | None = None
-    ) -> None:
+    def __init__(self, hass: HomeAssistant, api: Any, entry_id: str | None = None) -> None:
         self._hass = hass
         self.api = api
         self._entry_id = entry_id
         self._lock = asyncio.Lock()
         self._stop_learning: asyncio.Event | None = None
         self._learning_remote_id: str | None = None
+        self._learning_session: str | None = None
         self._learning_task: asyncio.Task | None = None
 
     def _audit(self, action: str, **data: Any) -> None:
@@ -305,35 +276,34 @@ class IRTransactionManager:
                 if marked_ids:
                     await self._raw()
                 raise HomeAssistantError(
-                    f"Hub did not identify the newly created remote: {response!r}"
+                    "Hub did not identify the new remote. Rescan before trying again."
                 )
 
             try:
                 saved_keys = []
                 for key in initial_keys:
-                    saved_keys.append(await self._save_key_locked(
-                        created_id,
-                        None,
-                        key["label"],
-                        key["code"],
-                        bool(key.get("trim_silence", False)),
-                    ))
-                current = _find_remote(await self._raw(), created_id)
-                if not current.get("key_list"):
-                    raise HomeAssistantError(
-                        "The new remote did not retain its first button"
+                    saved_keys.append(
+                        await self._save_key_locked(
+                            created_id,
+                            None,
+                            key["label"],
+                            key["code"],
+                            bool(key.get("trim_silence", False)),
+                            inventory=after_create if not saved_keys else None,
+                        )
                     )
                 await self.api.async_query_child(
                     created_id,
                     "setDeviceInfo",
                     {"nickname": _b64(name)},
                 )
-                renamed = _find_remote(await self._raw(), created_id)
+                final_raw = await self._raw()
+                renamed = _find_remote(final_raw, created_id)
+                if not renamed.get("key_list"):
+                    raise HomeAssistantError("The new remote did not retain its first button")
                 if _decode_b64(renamed.get("nickname")) != name:
-                    raise HomeAssistantError(
-                        "The new remote failed final-name verification"
-                    )
-                after = _snapshot(await self._raw())
+                    raise HomeAssistantError("The new remote failed final-name verification")
+                after = _snapshot(final_raw)
                 for device_id, configuration in before.items():
                     if after.get(device_id) != configuration:
                         raise HomeAssistantError(
@@ -367,8 +337,10 @@ class IRTransactionManager:
         display_name: str,
         code_text: str,
         trim_silence: bool,
+        *,
+        inventory: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        remotes = await self._raw()
+        remotes = inventory if inventory is not None else await self._raw()
         remote = _find_remote(remotes, remote_device_id)
         display_name = clean_text(display_name)
         if not display_name or len(display_name) > 64:
@@ -386,10 +358,7 @@ class IRTransactionManager:
                 "type": "",
             }
             action = "create_key"
-        before_identities = {
-            _key_identity(item)
-            for item in remote.get("key_list") or []
-        }
+        before_identities = {_key_identity(item) for item in remote.get("key_list") or []}
 
         try:
             code = parse_code_text(code_text, fallback_pwm=key.get("pwm"))
@@ -412,9 +381,7 @@ class IRTransactionManager:
             {"delete_key_list": [], "edit_key_list": [key]},
         )
 
-        saved_remote = await self.api.async_get_raw_remote(
-            remote_device_id
-        )
+        saved_remote = await self.api.async_get_raw_remote(remote_device_id)
         saved = _resolve_saved_key(
             saved_remote,
             key,
@@ -427,14 +394,9 @@ class IRTransactionManager:
         if (
             saved.get("pwm") != code["pwm"]
             or _decode_b64(saved.get("display_name")) != display_name
-            or (
-                saved_pulse is not None
-                and str(saved_pulse) != code["pulse"]
-            )
+            or (saved_pulse is not None and str(saved_pulse) != code["pulse"])
         ):
-            raise HomeAssistantError(
-                f"Button {key['name']!r} failed read-back verification"
-            )
+            raise HomeAssistantError(f"Button {key['name']!r} failed read-back verification")
         self._audit(
             action,
             remote_device_id=remote_device_id,
@@ -473,7 +435,7 @@ class IRTransactionManager:
             )
 
     async def async_capture_signal(
-        self, remote_device_id: str | None, timeout: int
+        self, remote_device_id: str | None, timeout: int, *, session: str | None = None
     ) -> dict[str, Any]:
         """Capture one signal without saving or transmitting it."""
         if not 5 <= timeout <= 120:
@@ -485,6 +447,7 @@ class IRTransactionManager:
                 _find_remote(await self._raw(), remote_device_id)
             stop_event = self._stop_learning = asyncio.Event()
             self._learning_remote_id = remote_device_id
+            self._learning_session = session
             self._learning_task = asyncio.current_task()
             try:
                 async with asyncio.timeout(timeout):
@@ -529,9 +492,12 @@ class IRTransactionManager:
                     self._stop_learning = None
                     self._learning_remote_id = None
                     self._learning_task = None
+                    self._learning_session = None
 
-    async def async_stop_learning(self) -> bool:
+    async def async_stop_learning(self, *, session: str | None = None) -> bool:
         """Stop an active capture as soon as the protocol lock is available."""
+        if session is not None and self._learning_session != session:
+            return False
         if self._stop_learning is None:
             return False
         self._stop_learning.set()
@@ -547,9 +513,7 @@ class IRTransactionManager:
             except asyncio.CancelledError:
                 pass
 
-    async def async_rename_remote(
-        self, remote_device_id: str, name: str
-    ) -> dict[str, Any]:
+    async def async_rename_remote(self, remote_device_id: str, name: str) -> dict[str, Any]:
         """Rename a remote and verify the new nickname."""
         name = clean_text(name)
         if not name or len(name) > 64:
@@ -564,9 +528,7 @@ class IRTransactionManager:
             self._audit("rename_remote", remote_device_id=remote_device_id, name=name)
             return {"remote_device_id": remote_device_id, "name": name, "verified": True}
 
-    async def async_delete_key(
-        self, remote_device_id: str, key_reference: str
-    ) -> dict[str, Any]:
+    async def async_delete_key(self, remote_device_id: str, key_reference: str) -> dict[str, Any]:
         """Delete one key and verify it is gone."""
         async with self._lock:
             remote = await self.api.async_get_raw_remote(remote_device_id)
@@ -585,10 +547,7 @@ class IRTransactionManager:
                     "Deletion was sent, but the hub did not return a button list "
                     "to verify removal. Reload before retrying."
                 )
-            if any(
-                item.get("name") == key["name"]
-                for item in current.get("key_list") or []
-            ):
+            if any(item.get("name") == key["name"] for item in current.get("key_list") or []):
                 raise HomeAssistantError("Deleted button remains in hub read-back")
             self._audit(
                 "delete_key",
@@ -608,9 +567,7 @@ class IRTransactionManager:
                 raise HomeAssistantError("Deleted remote remains in hub read-back")
             for device_id, configuration in before.items():
                 if device_id != remote_device_id and after.get(device_id) != configuration:
-                    raise HomeAssistantError(
-                        f"Remote deletion unexpectedly changed {device_id}"
-                    )
+                    raise HomeAssistantError(f"Remote deletion unexpectedly changed {device_id}")
             await self._async_remove_registry_entries(remote_device_id)
             self._audit("delete_remote", remote_device_id=remote_device_id)
             return {"deleted_device_id": remote_device_id, "verified": True}
@@ -625,9 +582,7 @@ class IRTransactionManager:
         for device in list(device_registry.devices.values()):
             if not identifiers.intersection(device.identifiers):
                 continue
-            for entry in list(
-                er.async_entries_for_device(entity_registry, device.id)
-            ):
+            for entry in list(er.async_entries_for_device(entity_registry, device.id)):
                 if entry.platform == DOMAIN and (
                     self._entry_id is None or entry.config_entry_id == self._entry_id
                 ):

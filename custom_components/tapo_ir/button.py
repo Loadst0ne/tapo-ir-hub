@@ -1,4 +1,5 @@
 """Button entities for stored IR keys and hub rescans."""
+
 from __future__ import annotations
 
 from typing import Any
@@ -6,6 +7,7 @@ from typing import Any
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -22,15 +24,26 @@ def hub_device_info(coordinator: TapoIrCoordinator) -> DeviceInfo:
     return DeviceInfo(
         identifiers={(coordinator.identifier_domain, coordinator.hub_id)},
         name=coordinator.hub_name,
+        configuration_url=f"homeassistant://tapo-ir/{coordinator.config_entry.entry_id}",
         manufacturer=MANUFACTURER,
         model=coordinator.api.hub_model or HUB_MODEL,
         sw_version=coordinator.api.hub_fw,
     )
 
 
-def child_device_info(
-    coordinator: TapoIrCoordinator, device: dict[str, Any]
-) -> DeviceInfo:
+@callback
+def register_hub(hass: HomeAssistant, coordinator: TapoIrCoordinator) -> None:
+    """Resolve the IR integration's own hub before its platforms run in parallel."""
+    registry = dr.async_get(hass)
+    if hasattr(registry, "async_get_or_create_from_info"):
+        hub = registry.async_get_or_create_from_info(
+            config_entry_id=coordinator.config_entry.entry_id,
+            device_info=hub_device_info(coordinator),
+        )
+        coordinator.hub_registry_id = hub.id
+
+
+def child_device_info(coordinator: TapoIrCoordinator, device: dict[str, Any]) -> DeviceInfo:
     """Return the registry identity for one virtual remote."""
     namespace = coordinator.identifier_domain
     return DeviceInfo(
@@ -38,7 +51,11 @@ def child_device_info(
         name=device["name"],
         manufacturer=MANUFACTURER,
         model=device.get("model") or REMOTE_MODEL,
-        via_device=(namespace, coordinator.hub_id),
+        **(
+            {"via_device_id": coordinator.hub_registry_id}
+            if coordinator.hub_registry_id
+            else {"via_device": (namespace, coordinator.hub_id)}
+        ),
     )
 
 
@@ -144,9 +161,7 @@ class TapoIrKeyButton(CoordinatorEntity[TapoIrCoordinator], ButtonEntity):
         await self.coordinator.async_fire(self._device_id, self._key_name)
 
 
-class TapoIrRescanButton(
-    CoordinatorEntity[TapoIrCoordinator], ButtonEntity
-):
+class TapoIrRescanButton(CoordinatorEntity[TapoIrCoordinator], ButtonEntity):
     """Force an immediate read-only refresh."""
 
     _attr_has_entity_name = True
@@ -160,4 +175,6 @@ class TapoIrRescanButton(
         self._attr_device_info = hub_device_info(coordinator)
 
     async def async_press(self) -> None:
+        if self.coordinator.identifier_domain == "tplink":
+            await self.coordinator.api.async_get_raw_devices()
         await self.coordinator.async_request_refresh()

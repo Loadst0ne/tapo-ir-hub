@@ -23,6 +23,7 @@ from homeassistant.helpers.entity import entity_sources
 from homeassistant.helpers.typing import ConfigType
 
 from .api import TapoIrApi, TapoIrAuthError, TapoIrError
+from .button import register_hub
 from .const import (
     CONF_CONNECTION_MODE,
     CONF_HOST,
@@ -87,6 +88,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 == CONNECTION_MODE_SHARED
                 and child_entry.data.get(CONF_TPLINK_ENTRY_ID)
                 == parent_entry.entry_id
+                and not child_entry.disabled_by
                 and child_entry.state.recoverable
                 and child_entry.state
                 not in {
@@ -141,16 +143,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except TapoIrAuthError as err:
         raise ConfigEntryAuthFailed(str(err)) from err
     except TapoIrError as err:
-        if entry.data.get(CONF_CONNECTION_MODE) == CONNECTION_MODE_SHARED:
-            ir.async_create_issue(
-                hass,
-                DOMAIN,
-                f"{REPAIR_SHARED_PARENT_UNAVAILABLE}_{entry.entry_id}",
-                is_fixable=False,
-                severity=ir.IssueSeverity.WARNING,
-                translation_key=REPAIR_SHARED_PARENT_UNAVAILABLE,
-                translation_placeholders={"hub": entry.title},
-            )
+        # ConfigEntryNotReady already exposes setup failures and retries them.
+        # A Repair here would turn one startup race or missed parent poll into a
+        # persistent user-facing warning before any sustained outage exists.
         raise ConfigEntryNotReady(str(err)) from err
     finally:
         if not connected:
@@ -174,9 +169,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     entry.runtime_data = coordinator
 
+    register_hub(hass, coordinator)
     _async_migrate_sidecar_entities(hass, entry, coordinator)
     _async_migrate_key_unique_ids(hass, entry, coordinator)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    if isinstance(api, TapoIrSharedApi):
+        @callback
+        def _async_parent_updated() -> None:
+            """Consume the core coordinator's fresh cache without another poll."""
+            hass.async_create_task(
+                coordinator.async_request_refresh(),
+                f"Refresh Tapo IR cache for {entry.title}",
+            )
+
+        entry.async_on_unload(api.async_subscribe_parent(_async_parent_updated))
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True
 
@@ -203,13 +209,10 @@ def _async_migrate_sidecar_entities(
                 key_identity = key["name"]
             new_unique_id = f"{device['device_id']}_key_{key_identity}"
 
-            if new_unique_id not in legacy_ids:
-                if sidecar := find_sidecar_entity(
-                    device["device_id"],
-                    key,
-                    sidecar_entities,
-                ):
-                    legacy_ids[new_unique_id] = sidecar.entity_id
+            if new_unique_id not in legacy_ids and (
+                sidecar := find_sidecar_entity(device["device_id"], key, sidecar_entities)
+            ):
+                legacy_ids[new_unique_id] = sidecar.entity_id
 
     if legacy_ids != entry.data.get(CONF_LEGACY_ENTITY_IDS, {}):
         hass.config_entries.async_update_entry(

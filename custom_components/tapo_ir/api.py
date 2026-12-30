@@ -3,11 +3,16 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from copy import deepcopy
 import logging
+from copy import deepcopy
 from typing import Any
 
-from .ac import AcStateError, build_ac_payload, parse_ac_status
+from .ac import (
+    AcStateError,
+    build_ac_payload,
+    build_ac_profile_payload,
+    parse_ac_status,
+)
 from .compat import (
     AuthCredential,
     DeviceConnectConfiguration,
@@ -16,12 +21,18 @@ from .compat import (
 )
 from .const import IR_CATEGORY
 from .errors import TapoIrAuthError, TapoIrConnectionError, TapoIrError
+from .key_data import async_enrich_key_data, async_with_key_data
 from .naming import (
     humanize_key_label,
     humanize_remote_name,
     slugify,
 )
 from .protocol import ProtocolResponseError, validate_protocol_response
+
+__all__ = [
+    "TapoIrApi", "TapoIrAuthError", "TapoIrConnectionError", "TapoIrError",
+    "extract_remote_info", "parse_child_devices", "pick_icon",
+]
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -93,7 +104,7 @@ def parse_child_devices(
                     base64.b64decode(raw_display_name).decode("utf-8")
                     or protocol_name
                 )
-            except Exception:
+            except (TypeError, ValueError, AttributeError):
                 legacy_label = raw_display_name or protocol_name
             legacy_slug = slugify(legacy_label)
             used_legacy_slugs[legacy_slug] = (
@@ -135,6 +146,11 @@ def parse_child_devices(
         }
         if child.get("model") == "AC":
             device["ac_state"] = parse_ac_status(child)
+            if not include_codes and isinstance(profile := child.get("hexData"), str):
+                device["hex_data"] = profile
+                frequency = child.get("frequency")
+                if type(frequency) is int and frequency > 0:
+                    device["frequency"] = frequency
         devices.append(device)
 
     devices.sort(key=lambda device: device["name"].casefold())
@@ -257,7 +273,7 @@ class TapoIrApi:
                 except asyncio.CancelledError:
                     await self._async_drop_device()
                     raise
-                except Exception as err:  # plugp100 exposes version-specific errors
+                except Exception as err:  # noqa: BLE001 - normalize version-specific plugp100 errors
                     last_error = err
                 await self._async_drop_device()
                 message = str(last_error).casefold()
@@ -339,13 +355,17 @@ class TapoIrApi:
             device_id,
             "get_device_info",
         )
-        return deepcopy(extract_remote_info(response))
+        remote = deepcopy(extract_remote_info(response))
+        remote.setdefault("device_id", device_id)
+        return await async_with_key_data(self, remote, required=True)
 
     async def async_enumerate(
         self, *, include_codes: bool = False
     ) -> list[dict[str, Any]]:
         """Return every normalized child IR remote."""
         children = await self.async_get_raw_devices()
+        if include_codes:
+            children = await async_enrich_key_data(self, children)
         return parse_child_devices(
             {"child_device_list": children},
             self.overrides,
@@ -411,15 +431,39 @@ class TapoIrApi:
         device_id: str,
         *,
         current_state: dict[str, int],
+        pressed_fid: int,
+        dual_power: bool = False,
     ) -> dict[str, Any]:
         """Send one complete AC state through the remote profile."""
         try:
-            payload = build_ac_payload(current_state)
+            payload = build_ac_payload(
+                current_state, pressed_fid=pressed_fid, dual_power=dual_power
+            )
         except AcStateError as err:
             raise TapoIrConnectionError(str(err)) from err
         return await self.async_query_child(
             device_id, "sendIrCmdByStatus", payload, batched=True
         )
+
+    async def async_control_ac_profile(
+        self,
+        *,
+        current_state: dict[str, int],
+        hex_data: str,
+        frequency: int,
+        pressed_fid: int | None = None,
+    ) -> dict[str, Any]:
+        """Send one complete AC state through an explicit transient profile."""
+        try:
+            payload = build_ac_profile_payload(
+                current_state,
+                hex_data=hex_data,
+                frequency=frequency,
+                pressed_fid=pressed_fid,
+            )
+        except AcStateError as err:
+            raise TapoIrConnectionError(str(err)) from err
+        return await self.async_query_hub("sendIrCmdAc", payload)
 
     async def async_close(self) -> None:
         """Close the direct client."""
