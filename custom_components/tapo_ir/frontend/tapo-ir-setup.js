@@ -60,6 +60,7 @@ const styles = `
   #existingButtons button{margin:5px 0}
   #reference{margin-top:20px;padding:8px 16px 16px;border:1px solid var(--line);border-radius:16px;
     overflow-wrap:anywhere;background:var(--secondary-background-color,#f5f9fa);font-size:15px}
+  #reference .flipir-title{font-size:17px;letter-spacing:-0.025em}
   #reference p{margin:6px 0 0;font-size:14px}
   #reference .profile{display:block;font-size:18px;margin:10px 0 3px}
   #reference select{margin:10px 0 4px;padding:10px;font-weight:600}
@@ -176,7 +177,7 @@ class TapoIrSetup extends HTMLElement {
           <div id="fields"></div>
           <p id="status" role="status" aria-live="polite">Checking hub…</p>
           <footer id="actions"></footer>
-          <aside id="reference" aria-label="Remote identification" hidden></aside>
+          <aside id="reference" aria-label="FlipIR Auto-ID" hidden></aside>
         </section>
       </main>
       <dialog id="transfer" aria-labelledby="transferTitle"></dialog>
@@ -627,7 +628,7 @@ class TapoIrSetup extends HTMLElement {
       this.matchEnabled = true;
       this.refError = "";
     } catch (err) {
-      if (this.generation === gen) this.refError = err.message || "Could not install the reference.";
+      if (this.generation === gen) this.refError = err.message || "Could not set up FlipIR Auto-ID.";
     } finally {
       if (this.generation === gen) {
         this.installing = false;
@@ -663,7 +664,7 @@ class TapoIrSetup extends HTMLElement {
     try {
       lookup.result = await this.call("reference", { action: "match", codes });
     } catch (err) {
-      lookup.error = err.message || "Identification unavailable.";
+      lookup.error = err.message || "FlipIR Auto-ID is unavailable.";
     }
     if (this.lookup === lookup) this.renderLibrary();
   }
@@ -675,7 +676,7 @@ class TapoIrSetup extends HTMLElement {
     if (box.hidden) return;
     if (!editing && box.nextElementSibling !== this.$("status")) this.$("status").before(box);
     if (editing && box.previousElementSibling !== this.$("actions")) this.$("actions").after(box);
-    const heading = '<div class="flex"><b class="grow">Flipper-IRDB</b>';
+    const heading = '<div class="flex"><b class="grow flipir-title">FlipIR Auto-ID</b>';
     const field = this.$(editing ? "label" : "device");
     if (editing)
       this.shadowRoot.querySelector('label[for="label"]').textContent = this.matchEnabled
@@ -692,19 +693,19 @@ class TapoIrSetup extends HTMLElement {
     if (!this.library.ready) {
       box.innerHTML =
         heading +
-        "</div><p>Identify a remote as you learn its buttons. Download once from GitHub (22 MB). Matching stays on this server.</p>" +
+        "</div><p>Identify your remote as you learn its buttons. Download Flipper-IRDB once from GitHub (22 MB). Matching stays on this server.</p>" +
         (this.refError ? '<p class="error">' + text(this.refError) + "</p>" : "") +
         '<button id="install" class="wide" ' +
         (this.installing ? "disabled" : "") +
         ">" +
-        (this.installing ? "Building local index…" : "Enable identification") +
+        (this.installing ? "Building local index…" : "Enable FlipIR Auto-ID") +
         "</button>";
       this.$("install").onclick = () => this.enableLibrary();
       return;
     }
     box.innerHTML =
       heading +
-      '<button aria-label="Identify this remote" id="toggleMatch" class="plain" aria-pressed="' +
+      '<button aria-label="FlipIR Auto-ID" id="toggleMatch" class="plain" aria-pressed="' +
       this.matchEnabled +
       '">' +
       (this.matchEnabled ? "Turn off" : "Turn on") +
@@ -715,7 +716,7 @@ class TapoIrSetup extends HTMLElement {
       this.renderLibrary();
     };
     if (!this.matchEnabled) {
-      box.insertAdjacentHTML("beforeend", "<p>Identification is off for this visit.</p>");
+      box.insertAdjacentHTML("beforeend", "<p>FlipIR Auto-ID is off for this visit.</p>");
       return;
     }
     const content = document.createElement("div");
@@ -893,7 +894,7 @@ class TapoIrSetup extends HTMLElement {
         text(source) +
         '">' +
         text(selected.category) +
-        " · View source ↗</a>" +
+        " · View on Flipper-IRDB ↗</a>" +
         (label ? "<p>Current button · <b>" + text(label) + "</b></p>" : "");
       content.append(details);
       if (drafts.length > 1) {

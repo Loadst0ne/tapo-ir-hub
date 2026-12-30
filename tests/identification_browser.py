@@ -78,9 +78,13 @@ def exercise(browser, width, height, index):
     def reference():
         return page.locator("#reference").text_content()
 
+    assert page.locator("#reference").get_attribute("aria-label") == "FlipIR Auto-ID"
+    assert page.locator("#install").inner_text() == "Enable FlipIR Auto-ID"
+    assert "Flipper-IRDB" in reference()
     click("install")
     assert "Offline test" in reference()
     click("install")
+    assert page.locator("#reference .flipir-title").inner_text() == "FlipIR Auto-ID"
     click("next")
     page.evaluate('failure="match"')
     for i, n in enumerate(counts):
@@ -90,6 +94,7 @@ def exercise(browser, width, height, index):
         if not i:
             click("retryMatch")
         check(n)
+        assert page.locator("#reference .flipir-title").inner_text() == "FlipIR Auto-ID"
         assert page.locator("#label").input_value() == f"Button {i + 1}"
         assert page.evaluate("panel.device.name") == ""
         if n > 1:
@@ -152,12 +157,13 @@ def exercise(browser, width, height, index):
     click("checkSaved")
     page.wait_for_function("panel.lookup?.result?.distinct===1")
     click("toggleMatch")
+    assert "FlipIR Auto-ID is off" in reference()
     assert page.evaluate("!panel.lookup && !panel.savedSamples.length")
     assert page.evaluate("requests.filter(m=>m.action==='saved').length===1")
     assert page.evaluate("requests.filter(m=>m.type.includes('create')).length===1")
     assert not errors, errors
     page.close()
-    print(width, "identification passed")
+    print(width, "FlipIR Auto-ID passed")
 
 
 def needle():

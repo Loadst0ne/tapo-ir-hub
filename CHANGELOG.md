@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.3.0rc4 • Unreleased
+
+- Name the wizard’s remote identification feature **FlipIR Auto-ID**. Existing Flipper-IRDB indexes continue to work without a new download.
+- Add source credits and contributor links at the end of the README.
+
 ## 2.3.0rc3 • Unreleased
 
 - Add opt-in local Flipper-IRDB matching to the hub wizard, with an offline index builder.

@@ -1,4 +1,4 @@
-# Tapo IR Hub 2.3.0rc3 compatibility review
+# Tapo IR Hub 2.3.0rc4 compatibility review
 
 Reviewed 2026-12-30 against upstream 2.1.0, the bundled icon commit 494a711 and local 2.2.1. Five forks expose ten branches. This candidate combines their compatible changes in one installable component. It keeps the existing config-entry version, protocol-based entity identities, direct and shared connection modes, and both dashboard cards.
 
@@ -22,7 +22,9 @@ Branch tips examined, with abbreviated Git object IDs
 
 The local 2.2.1 work contributes shared-session recovery, cache-only background inventory, explicit waveform reads, readback checks, diagnostics and directional temperature IDs. Fresh parent reads now bracket shared mutations to discover new children before addressing them. Normal shared polling consumes the existing coordinator state.
 
-## Flipper-IRDB identification
+<a id="flipper-irdb-identification"></a>
+
+## FlipIR Auto-ID
 
 **Source and scope.** The optional installer verifies [Flipper-IRDB revision 677dcea](https://github.com/Lucaslhm/Flipper-IRDB/tree/677dcea60a8bcfb4071062bbb6bf518768505628) against SHA-256 `d7969c603b505b1d46493647ce03abc54846115fb03597647ee6349a10467145`. The integration and its source archive contain no database. The [upstream notice](https://github.com/Lucaslhm/Flipper-IRDB/blob/677dcea60a8bcfb4071062bbb6bf518768505628/README.md) excludes submissions before 2319685 from its CC0 coverage. The archive and reference have their own provenance, independent of this project's license.
 

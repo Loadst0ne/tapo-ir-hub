@@ -1,4 +1,4 @@
-"""Build the optional local reference using a previously downloaded, pinned ZIP."""
+"""Build the FlipIR Auto-ID index from the pinned Flipper-IRDB ZIP."""
 
 import argparse
 import sys
@@ -21,7 +21,7 @@ def main() -> None:
     args = parser.parse_args()
     target = args.directory / ref.INDEX_NAME
     if ref.status(target)["ready"]:
-        print(f"Reference already available at {target}")
+        print(f"FlipIR Auto-ID index already available at {target}")
         return
     try:
         stats = ref.build_index(args.archive, target)

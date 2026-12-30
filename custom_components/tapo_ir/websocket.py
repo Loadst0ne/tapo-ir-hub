@@ -297,7 +297,7 @@ async def ws_reference(
         _send_error(
             connection,
             msg["id"],
-            HomeAssistantError("Flipper-IRDB unavailable. Check the index or try again."),
+            HomeAssistantError("FlipIR Auto-ID is unavailable. Check the index or try again."),
         )
         return
     connection.send_result(msg["id"], result)

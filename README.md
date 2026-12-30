@@ -21,7 +21,7 @@ management.
 - Standard `remote` entities with `remote.send_command` support
 - Climate entities for compatible AC profiles
 - Automatic discovery of remotes and buttons
-- Optional [Flipper-IRDB identification](#identify-an-unknown-remote) while learning or comparing saved buttons
+- [FlipIR Auto-ID](#flipir-auto-id) identifies a remote from learned or saved buttons
 - Verified creation, editing, learning, renaming, and deletion
 - Two dashboard cards:
   - **Tapo IR Control Panel** for managing remotes and IR codes
@@ -63,7 +63,7 @@ Repeat the setup flow for each IR hub.
 
 1. As an administrator, open **Settings → Devices & services → Tapo IR Hub** and choose the physical hub. If two devices have the same name, use the one with **Rescan devices**.
 2. Select **Visit** to open **Add Connected Device**. The page uses this hub only.
-3. Choose **New device** and enter a name (optional during identification), or **Existing device** and select a remote on this hub. Choose a device icon if you like.
+3. Choose **New device** and enter a name (optional with FlipIR Auto-ID), or **Existing device** and select a remote on this hub. Choose a device icon if you like.
 4. Continue to **Buttons**. Name the button and optionally choose its own icon. Select **Learn IR code** and press the physical button once. Listening stops after one capture or 30 seconds. **Stop learning** cancels it.
 5. Use **Add another button** to repeat. You can edit earlier drafts or discard an extra draft. Keep the tab open until you save.
 6. Choose **Save device** or **Save buttons**. The wizard checks the hub's response and tells you if the firmware withheld the pulse data. On existing devices, buttons save separately. Check the confirmed count and rescan before repeating an interrupted save. **Retry icons** only retries Home Assistant metadata.
@@ -72,16 +72,20 @@ Both icon fields open a scrollable grid. Search by name, keyword or prefix. The 
 
 Home Assistant stores the device icon on the primary `remote` entity and each button icon on its `button` entity. The device record has no separate icon field. Use **Existing device → Existing buttons** to change icons and **Save icons** without learning or transmitting.
 
-### Identify an unknown remote
+<a id="identify-an-unknown-remote"></a>
 
-1. On the hub's **Visit** page, choose **Enable identification** under **Flipper-IRDB**. This downloads a pinned public archive from GitHub once for the whole server (about 22 MB). Allow about 100 MB of free space while indexing. The finished index uses about 36 MB.
+### FlipIR Auto-ID
+
+Learn a few different buttons and FlipIR Auto-ID will suggest matching remotes. It can also suggest which button to try next when several remotes share the same codes.
+
+1. On the hub's **Visit** page, choose **Enable FlipIR Auto-ID**. This downloads a pinned Flipper-IRDB archive from GitHub once for the whole server (about 22 MB). Allow about 100 MB of free space while indexing. The finished index uses about 36 MB.
 2. For a **New device**, you can leave the device and button names blank. Learn one button, then use **Add another button** to learn a different one. Repeated signals count once. A suggested next button can help distinguish the remaining profiles. The physical remote can still operate nearby appliances.
 3. Review the number of distinct signals matched. If several profiles tie, use **Compare profiles** to inspect a candidate. **Compare learned buttons** shows how its names line up with your drafts. A partial match can be a related model, an incomplete reference or a mix of remotes. Even a full match can describe several devices using the same codes.
 4. Choose **Use device name**, **Use button name** or the option to name multiple unnamed buttons. The bulk action skips custom names and duplicates. Review drafts and select **Save device** when ready. Only captured buttons are saved. You can type names and save manually even when nothing matches.
 
 For an **Existing device**, choose **Compare saved buttons** to read that remote once from this hub. You can include new drafts in the same comparison. **Exclude saved buttons** clears that sample. Names on the existing device and its saved buttons are preserved. An unavailable hub or hidden waveform can prevent comparison.
 
-**Privacy and storage.** Matching takes place on the Home Assistant server. The reference contains public profiles only. Signals stay between the hub, Home Assistant and the administrator's tab. The installer requests a fixed archive without sending captures, names or IDs. The **View source** link opens GitHub only when selected. **Turn off** disables suggestions for this visit. To remove the shared index, remove only the file named below and reopen the wizard. Manual learning and HAIR work independently.
+**Privacy and storage.** Matching takes place on the Home Assistant server. The reference contains public profiles only. Signals stay between the hub, Home Assistant and the administrator's tab. The installer requests a fixed archive without sending captures, names or IDs. The **View on Flipper-IRDB** link opens GitHub only when selected. **Turn off** disables suggestions for this visit. To remove the shared index, remove only the file named below and reopen the wizard. Manual learning and HAIR work independently.
 
 **Offline setup.** On a computer with Python 3.11 or newer, use the included builder with the [pinned ZIP](https://codeload.github.com/Lucaslhm/Flipper-IRDB/zip/677dcea60a8bcfb4071062bbb6bf518768505628). Run from the project root with the downloaded filename and an output directory.
 
@@ -89,7 +93,7 @@ For an **Existing device**, choose **Compare saved buttons** to read that remote
 python tools/build_reference.py Flipper-IRDB-677dcea60a8bcfb4071062bbb6bf518768505628.zip ./output
 ```
 
-Copy only `flipper-677dcea60a-v1.sqlite3` from the output into `<HA config>/tapo_ir/` and reopen the wizard. Both methods verify the same SHA-256 before building. See the [matching details and limitations](COMPATIBILITY.md#flipper-irdb-identification) and the [upstream licensing note](https://github.com/Lucaslhm/Flipper-IRDB/blob/677dcea60a8bcfb4071062bbb6bf518768505628/README.md).
+Copy only `flipper-677dcea60a-v1.sqlite3` from the output into `<HA config>/tapo_ir/` and reopen the wizard. Both methods verify the same SHA-256 before building. See the [matching details and limitations](COMPATIBILITY.md#flipir-auto-id) and [source credits](#credits-and-contributions).
 
 ### Use a hub with HAIR
 
@@ -328,7 +332,7 @@ boundaries. They do not certify all firmware versions or replace testing on a
 running Home Assistant instance. The quality-scale checklist tracks remaining
 work; no official integration tier is claimed.
 
-With Python Playwright and Chromium installed, run `python tests/setup_panel_browser.py` for offline panel checks. See [the compatibility review](COMPATIBILITY.md) for the fork comparison, test scope and hardware checks.
+With Python Playwright and Chromium installed, run `python tests/setup_panel_browser.py` and `python tests/identification_browser.py` for offline checks of the wizard and FlipIR Auto-ID. See [the compatibility review](COMPATIBILITY.md) for the fork comparison, test scope and hardware checks.
 
 Release history and upgrade-specific details are available in
 [CHANGELOG.md](CHANGELOG.md) and the
@@ -347,3 +351,23 @@ Release history and upgrade-specific details are available in
 [my-hacs-url]: https://my.home-assistant.io/redirect/hacs_repository/?owner=Loadst0ne&repository=tapo-ir-hub&category=integration
 [my-config-badge]: https://my.home-assistant.io/badges/config_flow_start.svg
 [my-config-url]: https://my.home-assistant.io/redirect/config_flow_start/?domain=tapo_ir
+
+## Credits and contributions
+
+**FlipIR Auto-ID** uses remote profiles from [Flipper-IRDB](https://github.com/Lucaslhm/Flipper-IRDB/tree/677dcea60a8bcfb4071062bbb6bf518768505628). Thank you to [Lucaslhm and the maintainers](https://github.com/Lucaslhm/Flipper-IRDB/blob/677dcea60a8bcfb4071062bbb6bf518768505628/README.md#maintainers) and [everyone who contributed recordings](https://github.com/Lucaslhm/Flipper-IRDB/graphs/contributors). The importer follows [Flipper Devices’ IR file format specification](https://developer.flipper.net/flipperzero/doxygen/infrared_file_format.html).
+
+The database downloads separately. Its [CC0 notice](https://github.com/Lucaslhm/Flipper-IRDB/blob/677dcea60a8bcfb4071062bbb6bf518768505628/README.md) excludes commits before [2319685](https://github.com/Lucaslhm/Flipper-IRDB/commit/2319685f2cbf0cd3f809609622cade14d24fb819). This repository’s MIT license applies to the integration and does not relicense those recordings.
+
+**Community contributions** helped shape this release. See the [fork review](COMPATIBILITY.md#contributions-and-decisions) for implementation details.
+
+- [WhiteEyeYan](https://github.com/WhiteEyeYan/tapo-ir-hub/commit/290275b) contributed AC profile detection and state handling.
+- [markojaadam](https://github.com/Loadst0ne/tapo-ir-hub/pull/2) contributed AC command handling, temperature recall, vane controls, Mitsubishi MAX support and tests.
+- [tomatosource](https://github.com/tomatosource/tapo-ir-hub/commit/7c15d79) improved power-on behavior and mode changes from off.
+- [ma11w00d](https://github.com/Loadst0ne/tapo-ir-hub/pull/5) documented and implemented Dry and Fan Only modes.
+- [markesss](https://github.com/markesss/tapo-ir-hub/commit/12ef7c6) identified the updated device factory import for plugp100 5.2.
+
+**Related projects**
+
+- [Home Assistant](https://github.com/home-assistant/core) provides the native infrared interfaces and shared TP-Link connection. [plugp100](https://github.com/petretiandrea/plugp100) provides direct device access.
+- [HAIR](https://github.com/DAB-LABS/HAIR/tree/v1.8.1) by David Bailey and contributors defines the Wig format and Plucker workflow. See [HAIR’s MIT license](https://github.com/DAB-LABS/HAIR/blob/v1.8.1/LICENSE).
+- The icon picker uses [Material Design Icons by Pictogrammers](https://pictogrammers.com/library/mdi/) and any compatible icon packs loaded on your server. See the [Pictogrammers license](https://pictogrammers.com/docs/general/license/) and the terms of any additional packs you install.
