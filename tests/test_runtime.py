@@ -62,6 +62,15 @@ class CoordinatorEntity:
     def async_write_ha_state(self):
         pass
 
+    async def async_added_to_hass(self):
+        pass
+
+    async def async_will_remove_from_hass(self):
+        pass
+
+    def _handle_coordinator_update(self):
+        self.async_write_ha_state()
+
 
 class DataCoordinator:
     def __class_getitem__(cls, _item):
@@ -132,7 +141,7 @@ def load_runtime():
     module("homeassistant.config_entries", ConfigEntry=object, ConfigEntryState=EntryState,
            SIGNAL_CONFIG_ENTRY_CHANGED="entry_changed", ConfigEntryChange=SimpleNamespace(UPDATED="updated"),
            ConfigFlow=Flow, OptionsFlow=Flow, ConfigFlowResult=dict)
-    module("homeassistant.const", Platform=SimpleNamespace(INFRARED="infrared", BUTTON="button", CLIMATE="climate", REMOTE="remote", SENSOR="sensor"),
+    module("homeassistant.const", Platform=SimpleNamespace(SWITCH="switch", INFRARED="infrared", BUTTON="button", CLIMATE="climate", REMOTE="remote", SENSOR="sensor"),
            ATTR_TEMPERATURE="temperature", UnitOfTemperature=SimpleNamespace(CELSIUS="C"),
            EVENT_HOMEASSISTANT_STOP="stop")
     module("homeassistant.exceptions", HomeAssistantError=HAError, ConfigEntryAuthFailed=HAError, ConfigEntryNotReady=HAError)
@@ -158,6 +167,7 @@ def load_runtime():
            InfraredCommand=SimpleNamespace,
            async_get_emitters=Mock(return_value=["infrared.tweezer"]),
            async_send_command=AsyncMock())
+    module("homeassistant.components.switch", SwitchEntity=type("SwitchEntity", (), {}))
     module("homeassistant.components.button", ButtonEntity=type("ButtonEntity", (), {}))
     module("homeassistant.components.remote", RemoteEntity=type("RemoteEntity", (), {}))
     module("homeassistant.components.climate", ClimateEntity=ClimateEntity)
@@ -179,7 +189,7 @@ def load_runtime():
            async_response=lambda fn: fn)
     modules = {
         name: importlib.import_module(f"{PACKAGE}.{name}")
-        for name in ("api", "shared_api", "coordinator", "button", "remote", "climate", "config_flow", "websocket", "infrared", "waveforms")
+        for name in ("api", "shared_api", "coordinator", "button", "remote", "climate", "config_flow", "websocket", "infrared", "waveforms", "switch")
     }
     module(f"{PACKAGE}.frontend", async_register_frontend=AsyncMock())
     spec = importlib.util.spec_from_file_location(f"{PACKAGE}.lifecycle", ROOT / "__init__.py")
@@ -205,7 +215,8 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             async_control_ac=AsyncMock(), async_control_ac_profile=AsyncMock(),
         )
         return runtime.coordinator.TapoIrCoordinator(
-            SimpleNamespace(bus=SimpleNamespace(async_fire=Mock())),
+            SimpleNamespace(bus=SimpleNamespace(async_fire=Mock()),
+                            async_create_background_task=lambda coro, name, **kw: asyncio.create_task(coro)),
             SimpleNamespace(entry_id="ir", options={}), api, 300,
         )
 
@@ -606,6 +617,185 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         rx._handle_received_signal.assert_called_once()
         self.assertEqual(rx._handle_received_signal.call_args.args[0].timings, [9000, -4500, 560])
         self.assertEqual(c.api.async_query_hub.await_args.args, ("stopIrReceiveMode",))
+
+    async def capture_pair(self, switch_first=False):
+        c = self.coordinator()
+        c.api.async_query_hub = AsyncMock(return_value={})
+        rx = runtime.infrared.TapoReceiver(c)
+        rx.entity_id = "infrared.hub_ir_receiver_manual"
+        rx._handle_received_signal = Mock()
+        sw = runtime.switch.TapoCaptureSwitch(c)
+        sw.entity_id = "switch.renamed_capture_2"
+        for entity in ((sw, rx) if switch_first else (rx, sw)):
+            await entity.async_added_to_hass()
+        return c, rx, sw
+
+    async def test_capture_contract_uses_current_same_device_switch_in_either_setup_order(self):
+        for first in (True, False):
+            c, rx, sw = await self.capture_pair(first)
+            self.assertEqual(sw._attr_device_info, rx._attr_device_info)
+            self.assertTrue(sw.available)
+            self.assertFalse(sw.is_on)
+            self.assertEqual(rx.extra_state_attributes, {
+                "capture_mode": "single", "capturing": False,
+                "capture_switch": "switch.renamed_capture_2",
+            })
+            sw.entity_id = "switch.user_choice"
+            self.assertEqual(rx.extra_state_attributes["capture_switch"], sw.entity_id)
+            await sw.async_will_remove_from_hass()
+            self.assertNotIn("capture_switch", rx.extra_state_attributes)
+            await rx.async_will_remove_from_hass()
+            self.assertFalse(sw.available)
+            c.api.async_query_hub.assert_not_awaited()
+
+    async def test_selected_switch_opens_once_and_publishes_before_closing(self):
+        c, rx, sw = await self.capture_pair()
+        other, _, other_sw = await self.capture_pair()
+        c.api.async_query_hub.side_effect = [
+            {}, {"recv_status": 0, "pwm": 26, "pulse": "9000,4500,560"}, {},
+        ]
+        events = []
+        rx._handle_received_signal.side_effect = lambda frame: events.append(
+            (sw.is_on, rx.extra_state_attributes["capturing"], frame.timings)
+        )
+        await asyncio.gather(sw.async_turn_on(), sw.async_turn_on())
+        self.assertTrue(sw.is_on)
+        end = datetime.fromisoformat(rx.extra_state_attributes["window_ends_at"])
+        self.assertTrue(0 < (end - datetime.now(timezone.utc)).total_seconds() <= 30)
+        self.assertFalse(await c.manager.async_stop_learning())
+        self.assertFalse(other_sw.is_on)
+        await asyncio.wait_for(rx._task, 2)
+        self.assertEqual(events, [(True, True, [9000, -4500, 560])])
+        self.assertFalse(sw.is_on)
+        self.assertNotIn("window_ends_at", rx.extra_state_attributes)
+        self.assertEqual([a.args[0] for a in c.api.async_query_hub.await_args_list],
+                         ["startIrReceiveMode", "getIrReceiveStatus", "stopIrReceiveMode"])
+        other.api.async_query_hub.assert_not_awaited()
+
+    async def test_capture_cancel_drops_inflight_frame_and_stops_once(self):
+        c, rx, sw = await self.capture_pair()
+        polling, release = asyncio.Event(), asyncio.Event()
+
+        async def query(method):
+            if method == "getIrReceiveStatus":
+                polling.set()
+                await release.wait()
+                return {"recv_status": 0, "pwm": 26, "pulse": "9000,4500,560"}
+            return {}
+
+        c.api.async_query_hub.side_effect = query
+        await sw.async_turn_on()
+        await asyncio.wait_for(polling.wait(), 2)
+        closing = asyncio.create_task(sw.async_turn_off())
+        await asyncio.wait_for(rx.stop_requested.wait(), 1)
+        with self.assertRaisesRegex(HAError, "stopping"):
+            await sw.async_turn_on()
+        release.set()
+        await asyncio.wait_for(closing, 1)
+        await sw.async_turn_off()
+        rx._handle_received_signal.assert_not_called()
+        self.assertEqual(c.api.async_query_hub.await_count, 3)
+        self.assertEqual(c.api.async_query_hub.await_args.args, ("stopIrReceiveMode",))
+        self.assertFalse(sw.is_on)
+
+    async def test_capture_refused_or_cancelled_before_ack_never_claims_active(self):
+        c, rx, sw = await self.capture_pair()
+        c.api.async_query_hub.side_effect = [HAError("start rejected"), {}]
+        with self.assertRaisesRegex(HAError, "start rejected"):
+            await sw.async_turn_on()
+        self.assertFalse(sw.is_on)
+        starting, release = asyncio.Event(), asyncio.Event()
+
+        async def query(method):
+            if method == "startIrReceiveMode":
+                starting.set()
+                await release.wait()
+            return {}
+
+        c.api.async_query_hub.side_effect = query
+        opening = asyncio.create_task(sw.async_turn_on())
+        await asyncio.wait_for(starting.wait(), 1)
+        self.assertFalse(rx.capturing)
+        closing = asyncio.create_task(sw.async_turn_off())
+        await asyncio.wait_for(rx.stop_requested.wait(), 1)
+        release.set()
+        await asyncio.wait_for(closing, 1)
+        with self.assertRaisesRegex(HAError, "stopped"):
+            await opening
+        self.assertFalse(sw.is_on)
+        self.assertEqual([a.args[0] for a in c.api.async_query_hub.await_args_list],
+                         ["startIrReceiveMode", "stopIrReceiveMode"] * 2)
+
+    async def test_capture_switch_leaves_wizard_session_alone(self):
+        c, rx, sw = await self.capture_pair()
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def query(method):
+            if method == "getIrReceiveStatus":
+                started.set()
+                await release.wait()
+                return {"recv_status": 0, "pwm": 26, "pulse": "9000,4500,560"}
+            return {}
+
+        c.api.async_query_hub.side_effect = query
+        wizard = asyncio.create_task(c.manager.async_capture_signal(None, 5, session="wizard"))
+        await asyncio.wait_for(started.wait(), 1)
+        await sw.async_turn_off()
+        with self.assertRaisesRegex(HAError, "operation is in progress"):
+            await sw.async_turn_on()
+        self.assertFalse(sw.is_on)
+        release.set()
+        self.assertTrue((await wizard)["verified"])
+        rx._handle_received_signal.assert_not_called()
+        self.assertEqual(c.api.async_query_hub.await_count, 3)
+
+    async def test_capture_timeout_switch_and_manual_button(self):
+        c, rx, sw = await self.capture_pair()
+        c.api.async_query_hub.side_effect = [{}, TimeoutError(), {}] * 2
+        await sw.async_turn_on()
+        await asyncio.wait_for(rx._task, 2)
+        self.assertFalse(sw.is_on)
+        with self.assertRaisesRegex(HAError, "30 seconds"):
+            await runtime.button.TapoListenButton(c).async_press()
+        self.assertFalse(sw.is_on)
+        rx._handle_received_signal.assert_not_called()
+        self.assertEqual(c.api.async_query_hub.await_count, 6)
+
+    async def test_capture_reports_failed_hardware_stop_and_releases_lock(self):
+        c, rx, sw = await self.capture_pair()
+        c.api.async_query_hub.side_effect = [{}, HAError("stop failed"), {}, {}]
+        await sw.async_turn_on()
+        with self.assertLogs(runtime.infrared._LOGGER, level="WARNING"):
+            with self.assertRaisesRegex(HAError, "stop failed"):
+                await sw.async_turn_off()
+        self.assertFalse(sw.is_on)
+        self.assertFalse(c.manager._lock.locked())
+        await sw.async_turn_on()
+        await sw.async_turn_off()
+        rx._handle_received_signal.assert_not_called()
+        self.assertEqual([a.args[0] for a in c.api.async_query_hub.await_args_list],
+                         ["startIrReceiveMode", "stopIrReceiveMode"] * 2)
+
+    async def test_capture_stops_on_loss_of_availability_or_unload(self):
+        for why in ("switch", "receiver", "offline"):
+            c, rx, sw = await self.capture_pair()
+            await sw.async_turn_on()
+            if why == "switch":
+                await sw.async_will_remove_from_hass()
+            elif why == "receiver":
+                await rx.async_will_remove_from_hass()
+                with self.assertRaisesRegex(HAError, "Enable"):
+                    await sw.async_turn_on()
+            else:
+                c.using_cached_data = True
+                rx._handle_coordinator_update()
+                await asyncio.wait_for(rx._task, 2)
+                with self.assertRaisesRegex(HAError, "offline"):
+                    await sw.async_turn_on()
+            self.assertFalse(sw.is_on)
+            self.assertFalse(rx.capturing)
+            rx._handle_received_signal.assert_not_called()
+            self.assertEqual(c.api.async_query_hub.await_args.args, ("stopIrReceiveMode",))
 
     async def test_pluck_routes_only_to_requested_observer(self):
         c = self.coordinator()

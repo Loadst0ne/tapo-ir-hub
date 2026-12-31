@@ -102,7 +102,9 @@ Both shared and direct connections expose native infrared entities. HAIR is opti
 - To send from HAIR, choose the physical hub's **IR emitter**. Hardware playback is experimental. A real emitter can operate appliances immediately.
 - To copy a remote, choose **Existing device → Share with HAIR** or use the same option after saving a device. Review the buttons and skipped signals. **Copy to HAIR** saves a separate Wig in HAIR's Wigs library. Create a device there using that Wig and select the correct hub as its emitter. **Download Wig** also works without HAIR installed. Protect that file like a copy of the remote.
 - Each import is a snapshot. It carries names and portable signals. Tapo entity IDs, icons, automations and AC state stay on the Tapo side. Importing twice can create two copies.
-- To receive, select **IR receiver (manual)** in HAIR. On the Tapo hub page, press **Listen for one IR signal (30 s)** and press a physical remote button once. Received signals can trigger subscribed automations. The wizard keeps its own learning sessions private.
+- To learn in HAIR 1.8.1, select the hub's **IR receiver** in the command editor and choose **Listen**. In the Sniffer, tap that receiver's name to start or stop capture. Point the remote at the hub and press one button. The hub stops after one signal or 30 seconds. Choose **Listen** again for another button.
+- Opening HAIR, selecting a hub or listening on all receivers does not start learning on any hub. Cancelling a listen closes a window that HAIR opened for it. A capture you started separately stays open until stopped, a signal arrives or the timer expires.
+- Keep the hub's **IR capture** switch enabled for automatic learning. Existing receiver IDs may still end in `_manual`. You can still press **Listen for one IR signal (30 s)** on the hub page without HAIR. Native signals may trigger subscribed automations. The Tapo setup wizard keeps its own learning sessions private.
 
 ### Temporarily unplugging a hub
 

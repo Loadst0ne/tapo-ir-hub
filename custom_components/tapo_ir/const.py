@@ -6,7 +6,7 @@ from typing import Final
 from homeassistant.const import Platform
 
 DOMAIN: Final = "tapo_ir"
-INTEGRATION_VERSION: Final = "2.3.0rc4"
+INTEGRATION_VERSION: Final = "2.3.0rc5"
 
 PLATFORMS: list[Platform] = [
     Platform.BUTTON,
@@ -14,6 +14,7 @@ PLATFORMS: list[Platform] = [
     Platform.INFRARED,
     Platform.REMOTE,
     Platform.SENSOR,
+    Platform.SWITCH,
 ]
 
 # Config entry data keys.

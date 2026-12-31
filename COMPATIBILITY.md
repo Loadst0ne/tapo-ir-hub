@@ -1,4 +1,4 @@
-# Tapo IR Hub 2.3.0rc4 compatibility review
+# Tapo IR Hub 2.3.0rc5 compatibility review
 
 Reviewed 2026-12-30 against upstream 2.1.0, the bundled icon commit 494a711 and local 2.2.1. Five forks expose ten branches. This candidate combines their compatible changes in one installable component. It keeps the existing config-entry version, protocol-based entity identities, direct and shared connection modes, and both dashboard cards.
 
@@ -47,11 +47,13 @@ Reviewed [HAIR 1.8.1](https://github.com/DAB-LABS/HAIR/tree/v1.8.1) on Home Assi
 
 | Tapo object | Home Assistant and HAIR behavior |
 |---|---|
-| Physical hub | One native infrared emitter and one manual receiver. HAIR excludes its own observer from ordinary emitter selection. |
+| Physical hub | One native infrared emitter and one receiver with an **IR capture** switch on the same device. HAIR excludes its own observer from ordinary emitter selection. |
 | Stored remote | Keeps its child device and remote entity. Copy a [Wig v3](https://github.com/DAB-LABS/HAIR/blob/v1.8.1/docs/wig-format.md) into HAIR and choose its device type, bindings and emitter there. |
 | Stored button | Keeps its button entity. A portable key becomes a named Pronto signal. Hidden, oversized and unsupported waveforms are reported. Tapo can still send stored keys by name. |
 | AC profile | Existing climate handling stays intact. Individual buttons cannot establish a climate matrix. |
-| Receive mode | One explicitly armed capture goes to native subscribers. No background listening, radio support or automatic arming when HAIR opens. |
+| Receive mode | HAIR can open a single 30-second window on a selected hub. The hub closes after one signal. The manual Listen button still works. |
+
+**Learning from HAIR.** The [HAIR receiver contract](https://github.com/DAB-LABS/HAIR/blob/v1.8.1/docs/receivers.md) uses a boolean `capturing`, the registered `capture_switch` entity ID, `capture_mode` set to `single` and an open window's `window_ends_at`. The switch returns after the hub acknowledges `startIrReceiveMode`. The receiver publishes a valid frame to native subscribers before closing. A cancellation discards any pending frame. The switch starts off on every load. Listing or selecting receivers never polls for IR. The wizard and the native receiver share a per-hub lock and keep cancellation separate.
 
 **Import.** The admin page reads only the selected remote on request. **Copy to HAIR** calls HAIR's own `hair/wigs/upload` handler. If that API changes, download the JSON and use HAIR's import UI. The operation adds a library item. Signal timings are quantized to Pronto cycles and a trailing space is normalized to HAIR's zero closing gap. Original waveforms remain unchanged.
 
@@ -60,6 +62,10 @@ Reviewed [HAIR 1.8.1](https://github.com/DAB-LABS/HAIR/tree/v1.8.1) on Home Assi
 **Transport.** The native emitter uses one hub-level `sendIrCmd` with `data.pwm` as integer microseconds per carrier period and `data.pulse` as comma-separated durations. Native timings include protocol repeats. The adapter rejects unmodulated signals, invalid polarity, unsupported carriers, over 4,096 durations or more than two seconds per request. It never creates a temporary key or falls back to a stored command. Physical firmware acceptance and appliance response require a bench test.
 
 **Checks.** A disposable Home Assistant instance with HAIR discovered the native entities, imported a synthetic Wig into a temporary directory, and used the proposed vendor entry and real action dispatcher to pluck through the Tweezer without transmitting. Native receive and Pronto playback used a simulated H110.
+
+With two simulated hubs, HAIR automatically found the capture switches in both platform load orders. The Sniffer opened and closed the selected switch. The command editor decoded a synthetic NEC frame, cancellation left an independently opened window alone, and the Fix flow rearmed after each of two distinct presses. The second hub received no calls. The command editor timed out after 30 seconds of silence. Physical reception through HAIR still needs a remote and an online hub after activation.
+
+Run `python tests/hair_capture_smoke.py /path/to/HAIR/custom_components` from the source tree in a development environment with Home Assistant 2026.12.4, HAIR 1.8.1 and their dependencies. The test starts a temporary configuration with two simulated hubs.
 
 ## Verification and remaining hardware work
 

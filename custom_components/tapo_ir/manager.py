@@ -11,7 +11,7 @@ import secrets
 import time
 from collections.abc import Mapping
 from copy import deepcopy
-from typing import Any
+from typing import Any, Protocol
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -182,6 +182,26 @@ def _find_created_id(response: Any) -> str | None:
             if found := _find_created_id(value):
                 return found
     return None
+
+
+class CaptureWindow(Protocol):
+    """One native receiver session. The wizard never supplies this interface."""
+
+    stop_requested: asyncio.Event
+
+    def opened(self, remaining: float) -> None:
+        """Report the hardware acknowledgement and remaining seconds."""
+
+    def received(self, code: str) -> None:
+        """Forward a validated frame before the window closes."""
+
+
+class CaptureStopped(HomeAssistantError):
+    """A capture was explicitly stopped."""
+
+
+class CaptureTimeout(HomeAssistantError):
+    """No frame arrived during the capture window."""
 
 
 class IRTransactionManager:
@@ -455,7 +475,7 @@ class IRTransactionManager:
         trim_silence: bool = False,
     ) -> dict[str, Any]:
         """Create or update a key and verify its exact waveform."""
-        if self._stop_learning is not None:
+        if self._learning_task is not None:
             raise HomeAssistantError("Stop learning before saving a button")
         async with self._lock:
             return await self._save_key_locked(
@@ -467,7 +487,12 @@ class IRTransactionManager:
             )
 
     async def async_capture_signal(
-        self, remote_device_id: str | None, timeout: int, *, session: str | None = None
+        self,
+        remote_device_id: str | None,
+        timeout: int,
+        *,
+        session: str | None = None,
+        window: CaptureWindow | None = None,
     ) -> dict[str, Any]:
         """Capture one signal without saving or transmitting it."""
         if not 5 <= timeout <= 120:
@@ -477,19 +502,34 @@ class IRTransactionManager:
         async with self._lock:
             if remote_device_id is not None:
                 _find_remote(await self._raw(), remote_device_id)
-            stop_event = self._stop_learning = asyncio.Event()
+            # The wizard's generic Stop command must never close a native listen.
+            stop_event = window.stop_requested if window is not None else asyncio.Event()
+            self._stop_learning = stop_event if window is None else None
             self._learning_remote_id = remote_device_id
             self._learning_session = session
             self._learning_task = asyncio.current_task()
             try:
-                async with asyncio.timeout(timeout):
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + timeout
+                async with asyncio.timeout_at(deadline):
                     await self.api.async_query_hub("startIrReceiveMode")
+                    delay = 0.0
+                    if window is not None and not stop_event.is_set():
+                        window.opened(max(0, deadline - loop.time()))
+                        # HAIR subscribes after switch.turn_on returns. Its multi-press
+                        # flow also treats a re-arm within 0.5 s as a failed window.
+                        delay = 0.6
                     while True:
+                        if delay:
+                            try:
+                                await asyncio.wait_for(stop_event.wait(), delay)
+                            except TimeoutError:
+                                pass
                         if stop_event.is_set():
-                            raise HomeAssistantError("IR learning was stopped")
+                            raise CaptureStopped("IR learning was stopped")
                         status = await self.api.async_query_hub("getIrReceiveStatus")
                         if stop_event.is_set():
-                            raise HomeAssistantError("IR learning was stopped")
+                            raise CaptureStopped("IR learning was stopped")
                         receive_status = status.get("recv_status")
                         pwm = status.get("pwm")
                         pulse = status.get("pulse")
@@ -502,14 +542,19 @@ class IRTransactionManager:
                             self._audit(
                                 "capture_signal", remote_device_id=remote_device_id, pwm=pwm
                             )
+                            if window is not None:
+                                # Native subscribers may process the frame asynchronously.
+                                # Deliver it while capturing is true, before hardware cleanup.
+                                window.received(code)
+                                await asyncio.sleep(0)
                             return {"code": code, "verified": True}
                         if receive_status == -2:
                             raise HomeAssistantError(
                                 "The hub reported an invalid or unusable IR signal"
                             )
-                        await asyncio.sleep(0.5)
+                        delay = 0.5
             except TimeoutError as err:
-                raise HomeAssistantError(
+                raise CaptureTimeout(
                     f"No IR signal was received within {timeout} seconds"
                 ) from err
             finally:

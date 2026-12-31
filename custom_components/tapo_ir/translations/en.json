@@ -89,12 +89,17 @@
         "name": "Air conditioner"
       }
     },
+    "switch": {
+      "ir_capture": {
+        "name": "IR capture"
+      }
+    },
     "infrared": {
       "emitter": {
         "name": "IR emitter"
       },
       "receiver": {
-        "name": "IR receiver (manual)"
+        "name": "IR receiver"
       }
     }
   },

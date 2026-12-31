@@ -1,0 +1,277 @@
+"""Optional Home Assistant 2026.12.4 and HAIR 1.8.1 capture test.
+
+Run in a development environment containing Home Assistant and the integration
+dependencies. Pass the directory containing the HAIR "hair" package. The test
+uses a temporary config and simulated hub responses, including 30 s of silence.
+"""
+
+import asyncio
+import inspect
+import json
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, Mock
+
+from homeassistant import bootstrap, loader, setup
+from homeassistant import config_entries as ce
+from homeassistant.components import infrared as native
+from homeassistant.const import __version__
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
+
+
+async def wait_for(condition, seconds=3):
+    async with asyncio.timeout(seconds):
+        while not condition():
+            await asyncio.sleep(0.02)
+
+
+def sample(cmd):
+    frame = (
+        [9000, 4500]
+        + [v for j in range(32) for v in (560, 1690 if (cmd >> j) & 1 else 560)]
+        + [560]
+    )
+    return {"recv_status": 0, "pwm": 26, "pulse": ",".join(map(str, frame))}
+
+
+async def run(tmp):
+    from hair import receiver_window as rw
+    from hair import (
+        signal_monitor,
+        signal_store,
+        storage,
+    )
+    from hair import websocket_api as hws
+
+    from custom_components.tapo_ir import button, coordinator
+
+    assert Path(coordinator.__file__).resolve().is_relative_to(tmp)
+    hass = HomeAssistant(tmp)
+    assert hass.config.config_dir == tmp
+    hass.config.skip_pip = True
+    loader.async_setup(hass)
+    hass.config_entries = ce.ConfigEntries(hass, {})
+    await hass.config_entries.async_initialize()
+    assert await bootstrap.async_load_base_functionality(hass)
+    for domain in ("switch", "infrared"):
+        assert await setup.async_setup_component(hass, domain, {})
+    # Forward only the two platforms under test. No HTTP server, panel,
+    # TP-Link connection or additional integration setup is needed.
+    hass.config.components.add("tapo_ir")
+    print("Temporary HA core, services and registries ready")
+    hubs = []
+    methods = [[], []]
+    responses = [[], []]
+    for i, name in enumerate(("First H110", "Other test H110")):
+        uid = "virtual_h110_" + str(i)
+        entry = ce.ConfigEntry(
+            domain="tapo_ir",
+            version=2,
+            minor_version=1,
+            title=name,
+            data={},
+            source="user",
+            unique_id=uid,
+            options={},
+            entry_id=uid,
+            subentries_data=(),
+            discovery_keys={},
+            state=ce.ConfigEntryState.LOADED,
+        )
+        hass.config_entries._entries[uid] = entry
+
+        async def query(method, i=i):
+            methods[i].append(method)
+            assert method in ("startIrReceiveMode", "getIrReceiveStatus", "stopIrReceiveMode")
+            if method == "getIrReceiveStatus":
+                return responses[i].pop(0) if responses[i] else {"recv_status": -1}
+            return {}
+
+        api = NS(
+            hub_id=uid,
+            hub_name=name,
+            hub_model="H110",
+            hub_fw=None,
+            host="test.invalid",
+            identifier_domain="tapo_ir",
+            async_query_hub=AsyncMock(side_effect=query),
+        )
+        c = coordinator.TapoIrCoordinator(hass, entry, api, 300)
+        c.data = {}
+        entry.runtime_data = c
+        button.register_hub(hass, c)
+        reg = er.async_get(hass)
+        if i == 0:
+            # Model an upgrade with a legacy receiver ID and a renamed switch.
+            reg.async_get_or_create(
+                "infrared",
+                "tapo_ir",
+                uid + "_infrared_receiver",
+                config_entry=entry,
+                device_id=c.hub_registry_id,
+                suggested_object_id="first_h110_ir_receiver_manual",
+            )
+            reg.async_get_or_create(
+                "switch",
+                "tapo_ir",
+                uid + "_ir_capture",
+                config_entry=entry,
+                device_id=c.hub_registry_id,
+                suggested_object_id="renamed_capture_2",
+            )
+        for domain in ("infrared", "switch") if i == 0 else ("switch", "infrared"):
+            await hass.config_entries.async_forward_entry_setups(entry, [domain])
+        hubs.append(c)
+    print(native.async_get_receivers(hass), hass.states.async_entity_ids("switch"))
+    stores = storage.HAIRStore(hass)
+    signals = signal_store.SignalStore(hass)
+    monitor = signal_monitor.SignalMonitor(hass, signals, stores)
+    hass.data["hair"] = {
+        "test": {
+            "device_manager": Mock(),
+            "signal_store": signals,
+            "store": stores,
+            "signal_monitor": monitor,
+            "capture_receivers": rw.CaptureReceiverStore(hass),
+        }
+    }
+    await monitor.async_start()
+    assert set(monitor._receiver_subs) == set(native.async_get_receivers(hass))
+    print("HAIR signal monitor automatically subscribed to both receivers")
+    conn = Mock()
+    conn.subscriptions = {}
+    inspect.unwrap(hws.ws_capture_receivers)(hass, conn, {"id": 1})
+    rows = conn.send_result.call_args.args[1]
+    print(
+        [
+            (r["receiver_entity_id"], r["switch_entity_id"], r["source"], r["available"])
+            for r in rows
+        ]
+    )
+    assert len(rows) == 2 and all(r["available"] and r["source"] == "declared" for r in rows)
+    assert methods == [[], []]
+    rx = hubs[0].ir_receiver
+    sw = hubs[0].ir_capture_switch
+    target = {"receiver_entity_id": rx.entity_id}
+    assert rx.entity_id == "infrared.first_h110_ir_receiver_manual"
+    assert sw.entity_id == "switch.renamed_capture_2"
+    assert (
+        next(r for r in rows if r["receiver_entity_id"] == rx.entity_id)["switch_entity_id"]
+        == sw.entity_id
+    )
+
+    def verify(on):
+        attrs = hass.states.get(rx.entity_id).attributes
+        assert (
+            attrs["capturing"] == on
+            and attrs["capture_mode"] == "single"
+            and bool(attrs.get("window_ends_at")) == on
+        ), attrs
+        assert hass.states.is_state(sw.entity_id, "on" if on else "off")
+
+    verify(False)
+    listen = inspect.unwrap(hws.ws_command_listen)
+    sniffer = inspect.unwrap(hws.ws_receiver_listen)
+    await listen(hass, conn, {"id": 2})
+    assert methods == [[], []]
+    conn.subscriptions[2]()
+    for on in (True, False):
+        await sniffer(hass, conn, dict(id=3, on=on, **target))
+        conn.send_error.assert_not_called()
+        verify(on)
+    print("Sniffer opened and closed declared switch. All-receiver listen stayed passive.")
+    await listen(hass, conn, dict(id=4, **target))
+    conn.send_error.assert_not_called()
+    verify(True)
+    conn.subscriptions[4]()
+    await wait_for(lambda: not rx.capturing)
+    verify(False)
+    print("Editor cancellation closed hub")
+    responses[0].append(sample(0xED12F708))
+    await listen(hass, conn, dict(id=5, **target))
+    verify(True)
+    await wait_for(lambda: not rx.capturing and 5 not in conn.subscriptions)
+    verify(False)
+    conn.send_error.assert_not_called()
+    event = conn.send_event.call_args.args
+    print("Command editor", event[0], event[1]["type"], event[1].get("protocol"))
+    assert (
+        event[0] == 5
+        and event[1]["type"] == "command_capture"
+        and event[1]["pronto"]
+        and event[1]["protocol"] == "NEC"
+        and 5 not in conn.subscriptions
+    )
+    await sniffer(hass, conn, dict(id=6, on=True, **target))
+    await listen(hass, conn, dict(id=7, **target))
+    conn.subscriptions[7]()
+    await hass.async_block_till_done()
+    verify(True)
+    await sniffer(hass, conn, dict(id=8, on=False, **target))
+    verify(False)
+    assert (
+        methods[0].count("startIrReceiveMode") == methods[0].count("stopIrReceiveMode") == 4
+        and not methods[1]
+    ), methods
+    print("Window ownership, single close and hub isolation verified", methods)
+    responses[0].extend([sample(0xEC13F708), sample(0xEB14F708)])
+    await hws._arm_listen(
+        hass, conn, dict(id=9, **target), "test_capture", "test_timeout", keep_listening=True
+    )
+    await wait_for(lambda: methods[0].count("startIrReceiveMode") == 7 and rx.capturing, 5)
+    verify(True)
+    captures = [call.args[1] for call in conn.send_event.call_args_list if call.args[0] == 9]
+    assert [evt["type"] for evt in captures] == ["test_capture", "test_capture"], captures
+    assert captures[0]["pronto"] != captures[1]["pronto"]
+    conn.subscriptions[9]()
+    await wait_for(lambda: not rx.capturing)
+    verify(False)
+    print("Two distinct presses in HAIR multi-press Fix flow rearmed successfully")
+    assert (
+        methods[0].count("startIrReceiveMode") == methods[0].count("stopIrReceiveMode") == 7
+        and not methods[1]
+    )
+    start = hass.loop.time()
+    await listen(hass, conn, dict(id=10, **target))
+    verify(True)
+    task = rx._task
+    await asyncio.wait_for(asyncio.shield(task), 34)
+    await wait_for(lambda: 10 not in conn.subscriptions)
+    elapsed = hass.loop.time() - start
+    verify(False)
+    assert 29.9 < elapsed < 34 and conn.send_event.call_args.args == (
+        10,
+        {"type": "command_listen_timeout"},
+    ), (elapsed, conn.send_event.call_args.args)
+    assert (
+        methods[0].count("startIrReceiveMode") == methods[0].count("stopIrReceiveMode") == 8
+        and not methods[1]
+    )
+    print("Quiet receiver stopped and editor timed out in", round(elapsed, 2), "seconds")
+    await monitor.async_stop()
+    print("ALL PASSED")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        raise SystemExit(
+            "Usage: python tests/hair_capture_smoke.py /path/to/HAIR/custom_components"
+        )
+    hair_dir = Path(sys.argv[1]).resolve(strict=True)
+    version = json.loads((hair_dir / "hair" / "manifest.json").read_text(encoding="utf8"))[
+        "version"
+    ]
+    print("Home Assistant", __version__, "HAIR", version)
+    with tempfile.TemporaryDirectory(prefix="tapo-capture-test-") as tmp:
+        module = Path(__file__).resolve().parents[1] / "custom_components" / "tapo_ir"
+        shutil.copytree(
+            module,
+            Path(tmp) / "custom_components" / "tapo_ir",
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+        sys.path[:0] = [tmp, str(hair_dir)]
+        asyncio.run(run(tmp))

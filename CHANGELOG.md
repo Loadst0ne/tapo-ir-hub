@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.3.0rc5 • Unreleased
+
+- Let HAIR open the selected H110's learning mode from the command editor or Sniffer. Each hub advertises its own **IR capture** switch and the time remaining to receive a single signal.
+- Stop on cancellation, a received signal or timeout. Keep the manual Listen button and existing receiver IDs. Leave the Tapo setup wizard's captures private.
+
 ## 2.3.0rc4 • Unreleased
 
 - Name the wizard’s remote identification feature **FlipIR Auto-ID**. Existing Flipper-IRDB indexes continue to work without a new download.
