@@ -1,18 +1,31 @@
 // Hidden admin panel. Keep drafts in this tab and bind every operation to one hub.
-const text = (value) =>
-  String(value ?? "").replace(
-    /[&<>"']/g,
-    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
-  );
-const normalized = (value) => value.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+import {
+  analyze, escape as text, icon, iconButton, normalized, renderMatch,
+  resultStyles, uniqueNames, validName,
+} from "./flipir-ui.js?v=2.3.0rc7";
 const glyph = (name) => `<ha-icon icon="${text(name)}" aria-hidden="true"></ha-icon>`;
 const emptyButton = () => ({ label: "", icon: "", code: null });
 const styles = `
+  ${resultStyles}
   :host {display:block;height:100%;overflow:auto;color:var(--primary-text-color,#142d36);
     --muted:var(--secondary-text-color,#50646c);--line:var(--divider-color,#d6e1e4);
     --card:var(--card-background-color,#fff);--accent:#006d71;--tint:#e4f6f4;
     font:16px/1.45 var(--paper-font-body1_-_font-family,system-ui)}
-  *{box-sizing:border-box} [hidden]{display:none!important}
+  *{box-sizing:border-box} input,button,select{min-width:0;max-width:100%}
+  button{overflow-wrap:anywhere} .flex,header{flex-wrap:wrap} header>*{min-width:0}
+  #reference{--fi-ink:var(--accent);--fi-soft:var(--tint)}
+  #reference .fi-name,#reference .fi-stats,#reference .fi-result{min-width:0}
+  #reference .fi-name .source{display:flex;align-items:center;justify-content:center}
+  #reference .use-pick{flex:none;min-width:44px;padding:0 8px;font-size:14px;
+    color:var(--accent);background:var(--tint);border:0;border-radius:12px}
+  #reference .fi-flow .use-pick{margin-inline-start:auto}
+  #reference .fi-result{margin-top:8px}
+  #reference .fi-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  #reference .fi-head .fi{color:var(--accent)}
+  #reference .refactions button{min-height:44px;display:flex;align-items:center;justify-content:center;gap:7px}
+  #reference .pair>*{min-width:0;overflow-wrap:anywhere}
+  #reference .pair{flex-wrap:wrap}
+   [hidden]{display:none!important}
   main{max-width:610px;margin:auto;padding:24px 14px 40px}
   section,dialog{background:var(--card);border:1px solid var(--line);border-radius:20px;
     padding:clamp(16px,4vw,28px);color:inherit;box-shadow:0 6px 22px #12364308}
@@ -53,7 +66,7 @@ const styles = `
   .badge{width:40px;height:40px;flex:none}
   .row{border-bottom:1px solid var(--line);padding:10px 0;flex-wrap:wrap}
   .grow{flex:1;min-width:0;overflow-wrap:anywhere}
-  details{margin-top:16px} summary{cursor:pointer;padding:8px 0}
+  details{margin-top:16px} summary{cursor:pointer;min-height:44px;padding:12px 0}
   #existingButtons,.drafts{max-height:min(28dvh,220px);overflow:auto}
   dialog header button{flex:none} dialog h2{min-width:0;overflow-wrap:anywhere}
   #transfer{overflow-wrap:anywhere} #transfer p{margin-top:12px} #transfer ul{padding-left:20px;max-height:25dvh;overflow:auto}
@@ -62,10 +75,6 @@ const styles = `
     overflow-wrap:anywhere;background:var(--secondary-background-color,#f5f9fa);font-size:15px}
   #reference .flipir-title{font-size:17px;letter-spacing:-0.025em}
   #reference p{margin:6px 0 0;font-size:14px}
-  #reference .profile{display:block;font-size:18px;margin:10px 0 3px}
-  #reference select{margin:10px 0 4px;padding:10px;font-weight:600}
-  #reference .source{display:inline-block;font-size:13px;text-decoration:underline;text-underline-offset:3px}
-  #reference .hint{margin:10px 0 0;border-top:1px solid var(--line);padding:10px 0 0}
   #reference .comparison{display:grid;gap:6px;margin:10px 0;font-size:14px}
   #reference .pair{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
   #reference .pair span:last-child{text-align:right}
@@ -676,7 +685,7 @@ class TapoIrSetup extends HTMLElement {
     if (box.hidden) return;
     if (!editing && box.nextElementSibling !== this.$("status")) this.$("status").before(box);
     if (editing && box.previousElementSibling !== this.$("actions")) this.$("actions").after(box);
-    const heading = '<div class="flex"><b class="grow flipir-title">FlipIR Auto-ID</b>';
+    const heading = '<div class="fi-head">' + icon("wave") + '<b class="grow flipir-title">FlipIR Auto-ID</b>';
     const field = this.$(editing ? "label" : "device");
     if (editing)
       this.shadowRoot.querySelector('label[for="label"]').textContent = this.matchEnabled
@@ -703,13 +712,9 @@ class TapoIrSetup extends HTMLElement {
       this.$("install").onclick = () => this.enableLibrary();
       return;
     }
-    box.innerHTML =
-      heading +
-      '<button aria-label="FlipIR Auto-ID" id="toggleMatch" class="plain" aria-pressed="' +
-      this.matchEnabled +
-      '">' +
-      (this.matchEnabled ? "Turn off" : "Turn on") +
-      "</button></div>";
+    box.innerHTML = heading + iconButton("toggleMatch",
+      this.matchEnabled ? "Pause FlipIR Auto-ID" : "Enable FlipIR Auto-ID", "power",
+      `aria-pressed="${this.matchEnabled}"`) + "</div>";
     this.$("toggleMatch").onclick = () => {
       this.matchEnabled = !this.matchEnabled;
       this.clearEvidence();
@@ -817,87 +822,23 @@ class TapoIrSetup extends HTMLElement {
       content.textContent = "Comparing signals…";
       return;
     }
-    const { distinct, matched, leaders, candidates, duplicates, ignored, raw, suggestion } = result;
-    const partial = matched < distinct || !!(ignored + more);
-    const badge = !leaders
-      ? "No match"
-      : partial
-        ? "Partial match"
-        : leaders > 1
-          ? "Shared codes"
-          : distinct === 1
-            ? "Possible match"
-            : "Closest match";
-    const notes = [];
-    if (leaders)
-      notes.push(
-        (distinct === 1
-          ? "One signal matched. "
-          : matched + " of " + distinct + " distinct signals matched. ") +
-          (leaders === 1
-            ? "One leading profile."
-            : leaders +
-              " profiles tied" +
-              (leaders > candidates.length ? " · showing " + candidates.length : "") +
-              "."),
-      );
-    else notes.push("No matching profile yet. You can still save manually.");
-    if (duplicates)
-      notes.push(
-        duplicates + " repeated " + (duplicates === 1 ? "signal" : "signals") + " counted once.",
-      );
-    if (ignored + more) notes.push(ignored + more + " skipped.");
-    if (raw) notes.push(raw + " compared by timing.");
-    if (matched < distinct && leaders) notes.push("No profile covers every signal.");
-    const activeRow = drafts.indexOf(this.rows[this.index]);
-    content.innerHTML += '<b class="tag">' + badge + "</b><p>" + text(notes.join(" ")) + "</p>";
-    if (candidates.length) {
-      const selected =
-        candidates.length === 1
-          ? candidates[0]
-          : candidates.find((c) => c.path === this.lookup.selected);
-      if (suggestion)
-        content.insertAdjacentHTML(
-          "beforeend",
-          '<p class="hint">To narrow it down, try <b>' + text(suggestion) + "</b> if available.</p>",
-        );
-      else if (leaders > 1 || distinct < 3)
-        content.insertAdjacentHTML("beforeend", '<p class="hint">Try another distinct button.</p>');
-      if (candidates.length > 1) {
-        const select = document.createElement("select");
-        select.id = "profiles";
-        select.setAttribute("aria-label", "Matching profiles");
-        select.add(new Option("Compare profiles…", "", false, !selected));
-        for (const item of candidates)
-          select.add(new Option(item.name + " · " + item.category, item.path, false, item === selected));
-        select.onchange = () => {
-          this.lookup.selected = select.value;
-          this.renderLibrary();
-          this.$("profiles").focus();
-        };
-        content.append(select);
-      } else
-        content.insertAdjacentHTML(
-          "beforeend",
-          '<strong class="profile">' + text(selected.name) + "</strong>",
-        );
-      if (!selected) return;
-      const label = editing && activeRow >= 0 ? selected.labels[activeRow] : null;
-      const source =
-        "https://github.com/Lucaslhm/Flipper-IRDB/blob/" +
-        encodeURIComponent(this.library.revision) +
-        "/" +
-        selected.path.split("/").map(encodeURIComponent).join("/");
-      const details = document.createElement("div");
-      details.innerHTML =
-        '<a class="source" target="_blank" rel="noopener noreferrer" href="' +
-        text(source) +
-        '">' +
-        text(selected.category) +
-        " · View on Flipper-IRDB ↗</a>" +
-        (label ? "<p>Current button · <b>" + text(label) + "</b></p>" : "");
-      content.append(details);
-      if (drafts.length > 1) {
+    const active = editing ? drafts.indexOf(this.rows[this.index]) : -1;
+    const view = analyze(result, {
+      active: active >= 0 ? active : null,
+      path: this.lookup.selected,
+      omitted: more,
+    });
+    const { selected, label, labels } = view;
+    content.innerHTML += renderMatch(view, this.library.revision);
+    if (this.$("profiles")) {
+      this.$("profiles").onchange = (e) => {
+        this.lookup.selected = e.target.value;
+        this.renderLibrary();
+        this.$("profiles").focus();
+      };
+    }
+    if (selected || labels.some(Boolean)) {
+      if (selected && drafts.length > 1) {
         const table = document.createElement("details");
         table.innerHTML =
           "<summary>Compare learned buttons (" +
@@ -924,17 +865,26 @@ class TapoIrSetup extends HTMLElement {
       const offer = (id, caption, apply) => {
         const button = document.createElement("button");
         button.id = id;
-        button.textContent = caption;
+        button.title = caption;
+        button.setAttribute("aria-label", caption);
         button.onclick = apply;
-        actions.append(button);
+        if (id === "useLabels") {
+          button.innerHTML = icon("list") + text(caption);
+          actions.append(button);
+        } else {
+          button.className = "use-pick";
+          button.textContent = "Use";
+          const value = content.querySelector(id === "useName" ? ".profile" : ".fi-label");
+          value.parentElement.append(button);
+        }
       };
-      if (!this.device.id && selected.name.length <= 64 && this.device.name !== selected.name)
+      if (!this.device.id && selected && validName(selected.name) && this.device.name !== selected.name)
         offer("useName", "Use device name", () => {
           this.device.name = selected.name;
           if (editing) this.edit(this.index);
           else this.details();
         });
-      if (label && label.length <= 64 && this.rows[this.index].label !== label)
+      if (active >= 0 && validName(label) && this.rows[this.index].label !== label)
         offer("useLabel", "Use button name", () => {
           const row = this.rows[this.index];
           const old = row.label;
@@ -948,14 +898,9 @@ class TapoIrSetup extends HTMLElement {
         });
       // Only offer bulk naming for untouched, generated placeholders. Respect
       // existing controls and manual edits, even when their names look generic.
-      const used = new Set([...this.device.buttons, ...this.rows].map((r) => normalized(r.label)));
-      const suggestions = [];
-      drafts.forEach((r, i) => {
-        const title = selected.labels[i];
-        if (!r.automatic || !title || title.length > 64 || used.has(normalized(title))) return;
-        used.add(normalized(title));
-        suggestions.push([r, title]);
-      });
+      const suggested = uniqueNames(labels, (i) => drafts[i]?.automatic,
+        [...this.device.buttons, ...this.rows].map((r) => r.label));
+      const suggestions = drafts.flatMap((row, i) => suggested[i] ? [[row, suggested[i]]] : []);
       if (suggestions.length > 1)
         offer("useLabels", "Name " + suggestions.length + " unnamed buttons", () => {
           for (const [r, title] of suggestions) {
@@ -972,7 +917,7 @@ class TapoIrSetup extends HTMLElement {
           if (editing) this.edit(this.index);
           else this.details();
         });
-      content.append(actions);
+      if (actions.childElementCount) content.append(actions);
     }
   }
 

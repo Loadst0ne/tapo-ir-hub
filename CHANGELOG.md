@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.3.0rc7 • Unreleased
+
+- Share FlipIR Auto-ID's profile comparison, confidence indicators and button suggestions between the Tapo wizard and HAIR.
+- Compare saved Sniffer buttons on demand. Review proposed names, keep existing aliases and verify each selected change through HAIR's own catalog.
+- Give FlipIR a dedicated row above HAIR's tabs, with labeled icons and a scrollable review area. Remove the floating card.
+- Add paired checks for capture, naming, Wig import, simulated playback and both interfaces. [Hardware validation remains open](COMPATIBILITY.md#paired-release-checks).
+
 ## 2.3.0rc6 • Unreleased
 
 - Show FlipIR Auto-ID on the HAIR page when HAIR captures a button through a Tapo hub. Reuse the local Flipper-IRDB index and offer the same opt-in setup from the card.

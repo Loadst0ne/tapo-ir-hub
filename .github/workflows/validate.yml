@@ -28,7 +28,19 @@ jobs:
         run: node --check custom_components/tapo_ir/frontend/tapo-ir-control-card.js
       - name: Check hub setup panel syntax
         run: node --check custom_components/tapo_ir/frontend/tapo-ir-setup.js
+      - name: Check FlipIR modules
+        run: |
+          for module in custom_components/tapo_ir/frontend/flipir-*.js; do
+            node --check "$module"
+          done
       - name: Check optional remote card syntax
         run: node --check lovelace/tapo-ir-card.js
       - name: Test card and visual editor contract
         run: node tests/test_card.mjs
+      - name: Exercise both FlipIR layouts with offline fixtures
+        run: |
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+          python tests/setup_panel_browser.py
+          python tests/identification_browser.py
+          python tests/flipir_hair_browser.py

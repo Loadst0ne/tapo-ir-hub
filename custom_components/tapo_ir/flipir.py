@@ -30,20 +30,25 @@ class _Remote:
     entry_id: str
     receiver: str
     hub: str
+    device_id: str
     samples: dict[str, dict] = field(default_factory=dict)
+    fingerprints: dict[str, str] = field(default_factory=dict)
     expires: asyncio.TimerHandle | None = None
     trimmed: bool = False
     presses: int = 0
 
-    def add(self, signal_id: str, sample: dict) -> None:
+    def add(self, signal_id: str, sample: dict, fingerprint: str | None) -> None:
         # Keep the latest capture last for the button hint. HAIR may reuse
         # a signal ID for a repeat. identify() also handles equivalent IDs.
         self.samples.pop(signal_id, None)
         self.samples[signal_id] = sample
+        self.fingerprints[signal_id] = fingerprint if isinstance(fingerprint, str) else ""
         self.presses += 1
         size = sum(len(row["pulse"]) for row in self.samples.values())
         while len(self.samples) > irdb.MAX_OBSERVATIONS or size > MAX_BYTES:
-            size -= len(self.samples.pop(next(iter(self.samples)))["pulse"])
+            oldest = next(iter(self.samples))
+            size -= len(self.samples.pop(oldest)["pulse"])
+            del self.fingerprints[oldest]
             self.trimmed = True
 
 
@@ -132,11 +137,11 @@ class FlipIRSession:
         if group is None:
             if len(self.groups) >= MAX_REMOTES:
                 self._discard(next(iter(self.groups)))
-            group = _Remote(entry.entry_id, rid, entry.title)
+            group = _Remote(entry.entry_id, rid, entry.title, device_id)
         elif group.expires:
             group.expires.cancel()
         self.groups[key] = self.current = group
-        group.add(signal_id, sample)
+        group.add(signal_id, sample, data.get("signal_fingerprint"))
         group.expires = self.hass.loop.call_later(IDLE_SECONDS, self._discard, key)
         self._refresh()
 
@@ -172,6 +177,15 @@ class FlipIRSession:
                         "entry_id": group.entry_id,
                         "receiver": group.receiver,
                         "hub": group.hub,
+                        # Preserve label alignment. An ID identifies a Sniffer
+                        # row, the fingerprint guards against subsequent edits.
+                        "catalog": {
+                            "device_id": group.device_id,
+                            "signals": [
+                                {"id": sid, "fingerprint": group.fingerprints[sid]}
+                                for sid in group.samples
+                            ],
+                        },
                         "presses": group.presses,
                         "trimmed": group.trimmed,
                         **result,
@@ -187,6 +201,7 @@ class FlipIRSession:
         if group.expires:
             group.expires.cancel()
         group.samples.clear()
+        group.fingerprints.clear()
         if group is self.current:
             self.current = None
             if not self.closed:

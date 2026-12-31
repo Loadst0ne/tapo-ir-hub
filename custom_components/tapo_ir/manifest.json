@@ -10,5 +10,5 @@
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/Loadst0ne/tapo-ir-hub/issues",
   "requirements": ["plugp100>=5.1.7,<7.0.0.dev0"],
-  "version": "2.3.0rc6"
+  "version": "2.3.0rc7"
 }

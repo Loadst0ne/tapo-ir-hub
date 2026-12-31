@@ -1,4 +1,4 @@
-# Tapo IR Hub 2.3.0rc6 compatibility review
+# Tapo IR Hub 2.3.0rc7 compatibility review
 
 Reviewed 2026-12-30 against upstream 2.1.0, the bundled icon commit 494a711 and local 2.2.1. Five forks expose ten branches. This candidate combines their compatible changes in one installable component. It keeps the existing config-entry version, protocol-based entity identities, direct and shared connection modes, and both dashboard cards.
 
@@ -57,7 +57,7 @@ Reviewed [HAIR 1.8.1](https://github.com/DAB-LABS/HAIR/tree/v1.8.1) on Home Assi
 
 **Import.** The admin page reads only the selected remote on request. **Copy to HAIR** calls HAIR's own `hair/wigs/upload` handler. If that API changes, download the JSON and use HAIR's import UI. The operation adds a library item. Signal timings are quantized to Pronto cycles and a trailing space is normalized to HAIR's zero closing gap. Original waveforms remain unchanged.
 
-**Plucker.** The [vendor contract](https://github.com/DAB-LABS/HAIR/blob/v1.8.1/docs/making-your-integration-pluckable.md) uses an explicitly selected emitter. The admin action `tapo_ir.send_learned_ir_command` accepts one Tapo remote target, a `command` label or protocol name and an `emitter_entity_id`. Only the chosen emitter receives the signal. The HAIR Tweezer captures within an open Plucker session and drops commands outside a session. Selecting physical hardware can operate appliances. HAIR 1.8.1 lacks the Tapo vendor definition. The [proposed registry entry](compat/hair/pluckable/tapo_ir.yaml) is for upstream review. All other features work without it.
+**Plucker.** The [vendor contract](https://github.com/DAB-LABS/HAIR/blob/v1.8.1/docs/making-your-integration-pluckable.md) uses an explicitly selected emitter. The admin action `tapo_ir.send_learned_ir_command` accepts one Tapo remote target, a `command` label or protocol name and an `emitter_entity_id`. Only the chosen emitter receives the signal. The HAIR Tweezer captures within an open Plucker session and drops commands outside a session. Selecting physical hardware can operate appliances. HAIR 1.8.1 lacks the Tapo vendor definition. The [proposed registry entry](compat/hair/pluckable/tapo_ir.yaml) is a design example. Stock Plucker support is excluded from this release's interoperability claims. Capture, FlipIR, Wig import and native emission all work without that file.
 
 **Transport.** The native emitter uses one hub-level `sendIrCmd` with `data.pwm` as integer microseconds per carrier period and `data.pulse` as comma-separated durations. Native timings include protocol repeats. The adapter rejects unmodulated signals, invalid polarity, unsupported carriers, over 4,096 durations or more than two seconds per request. It never creates a temporary key or falls back to a stored command. Physical firmware acceptance and appliance response require a bench test.
 
@@ -65,17 +65,39 @@ Reviewed [HAIR 1.8.1](https://github.com/DAB-LABS/HAIR/tree/v1.8.1) on Home Assi
 
 With two simulated hubs, HAIR automatically found the capture switches in both platform load orders. The Sniffer opened and closed the selected switch. The command editor decoded a synthetic NEC frame, cancellation left an independently opened window alone, and the Fix flow rearmed after each of two distinct presses. The second hub received no calls. The command editor timed out after 30 seconds of silence. Physical reception through HAIR still needs a remote and an online hub after activation.
 
-Run `python tests/hair_capture_smoke.py /path/to/HAIR/custom_components` from the source tree in a development environment with Home Assistant 2026.12.4, HAIR 1.8.1 and their dependencies. The test starts a temporary configuration with two simulated hubs.
+If a Fix listen is cancelled while HAIR is waiting for a rearm to return, HAIR 1.8.1 can miss its switch-off request. Tapo cannot infer a cancellation it never received. Turn off **IR capture** to stop immediately, or allow the single-signal window to expire. The cancellation test covers a completed rearm. This timing case remains open.
 
 ### FlipIR on the HAIR page
 
-The Tapo integration registers its own Home Assistant frontend module. A visible administrator tab on `/hair` subscribes to `tapo_ir/flipir/subscribe`. The card lives outside HAIR's component tree. It does not access HAIR's forms, change its code or write to its catalog. Its only setup action is the existing opt-in Tapo reference installer.
+The Tapo integration registers its own Home Assistant frontend module. A visible administrator tab on `/hair` subscribes to `tapo_ir/flipir/subscribe`. Tapo inserts its own element in Home Assistant's measured `subRow` slot on the app bar, with an inline fallback for a missing or occupied slot. A bounded scroll area keeps the HAIR tab strip and controls accessible. The module relies on HAIR's current panel element and Home Assistant's open shadow roots. If that structure changes, the row may be unavailable. HAIR's files, forms, styles and device definitions remain untouched.
 
 The server pairs a validated native Tapo frame with the [HAIR 1.8.1 signal monitor](https://github.com/DAB-LABS/HAIR/blob/v1.8.1/custom_components/hair/signal_monitor.py)'s `hair_signal_detected` event for the same available receiver within three seconds. It matches the original timings before Pronto quantization. Unpaired frames expire. The event must identify the receiver, remote and signal. User-fired events, Mirror rows, radio captures, other receivers and the Tapo wizard cannot populate a comparison. A change to the HAIR route or event format may prevent suggestions. Native learning works independently.
 
-Each subscription groups observations by Tapo entry, receiver and HAIR catalog device ID. Stable signal IDs and equivalent waveforms prevent repeated presses from adding evidence. HAIR may group similar remotes together or split one remote into several groups. Use **Start over** to clear the visit. Each tab keeps up to eight recent groups in server memory, up to 128 signals and 2 MB of pulse text per group. Older samples are dropped with a visible notice. No waveform is returned over the FlipIR subscription or written to the reference index. HAIR retains its own normal capture history.
+Each subscription groups observations by Tapo entry, receiver and HAIR catalog device ID. Stable signal IDs and equivalent waveforms prevent repeated presses from adding evidence. HAIR may group similar remotes together or split one remote into several groups. Use the reset arrow to clear the visit. Each tab keeps up to eight recent groups in server memory, up to 128 signals and 2 MB of pulse text per group. Older samples are dropped with a visible notice. No waveform is returned over the FlipIR subscription or written to the reference index. HAIR retains its own normal capture history.
 
-The temporary HA test rejected a non-admin subscription, then narrowed three synthetic profiles to two and one across the command editor and Fix flow. Run `python tests/flipir_hair_browser.py` with Playwright for the isolated UI test. Add `--hair /path/to/HAIR/custom_components/hair/frontend --index /path/to/flipper-677dcea60a-v1.sqlite3` to exercise an unmodified HAIR panel bundle and the pinned reference. With simulated Home Assistant responses, four sample codes narrowed 11 → 6 → 2 → 1 on phone portrait, phone landscape and desktop screens.
+The wizard and companion share one matcher and result view. A tie offers only unanimous button names until a profile is selected. A truncated tie cannot prove unanimity. The companion receives ordered signal IDs and fingerprints. **Compare saved HAIR buttons** and **Review names** explicitly fetch the current Sniffer group via `hair/unknown/device`. Comparison takes only eligible IR observations from that group and receiver. The reference index remains read-only during matching.
+
+**Save names** calls HAIR's existing [catalog actions](https://github.com/DAB-LABS/HAIR/blob/v1.8.1/custom_components/hair/websocket_api.py) for the checked changes. The companion uses `hair/unknown/rename` for a blank or explicitly selected numbered title and `hair/unknown/signal/set-alias` for unnamed buttons. It rechecks the remote, receiver, signal IDs, fingerprints and remaining selections before each write. It reads the catalog again after each change. HAIR has no atomic batch operation. An interrupted batch can retain earlier changes. A concurrent edit during a write can still race. Reopen Sniffer to refresh its list. Promoted devices, open editor fields and hub storage stay separate.
+
+### Paired release checks
+
+Qualify a shared feature only after both integrations perform the intended action and the receiving side confirms the outcome. The ordinary CI browser fixtures exercise layout and failure handling. Release checks also require the unmodified HAIR build and an isolated Home Assistant environment. Keep the generated test log outside the package.
+
+1. In a development environment with Home Assistant 2026.12.4 and HAIR 1.8.1 dependencies, run the backend test. It uses a temporary configuration, two fake H110s and synthetic IR frames. No server restart or installed-component changes are needed.
+
+   ```sh
+   python tests/hair_capture_smoke.py /path/to/HAIR/custom_components > backend.txt
+   ```
+
+2. From the same Tapo source revision, run the paired browser checks with Playwright Chromium and the [pinned reference](README.md#flipir-auto-id). The verifier checks the source digest and HAIR frontend digest before replaying the backend results.
+
+   ```sh
+   python tests/verify_interop.py --backend-log backend.txt --hair /path/to/HAIR/custom_components/hair/frontend --index /path/to/flipper-677dcea60a-v1.sqlite3 --shots dist/checks
+   ```
+
+3. Confirm the visible profile lists, suggestions, saved names and button aliases agree across the wizard and HAIR. The Chromium test uses the untouched HAIR bundle, a simulated Home Assistant shell and WebSocket responses, and a replay of the temporary Core's Sniffer records. It expands Sniffer and reads the saved aliases from HAIR's own UI. Four reference signals narrow 11 → 6 → 2 → 1. It checks controls at 320×568, 360×740, 844×390 and 1080×820. The backend test separately validates receiver selection, timeout, catalog writes, Wig import and playback into the selected simulated emitter.
+
+4. Before claiming physical compatibility, repeat the relevant actions in both installed UIs on an online H110 with a known remote. Verify the same match and aliases after reopening, hardware response, isolation of other receivers and cancellation. A real transmission needs a safe target. Record any missing evidence as pending.
 
 ## Verification and remaining hardware work
 

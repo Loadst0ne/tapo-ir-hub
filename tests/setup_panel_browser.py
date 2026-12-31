@@ -1,21 +1,24 @@
 """Browser regression with simulated hubs. Optionally use a local icon fixture for previews."""
 
-from pathlib import Path
 import sys
+from pathlib import Path
+
+from panel_fixture import SIZES, load_panel
 from playwright.sync_api import sync_playwright
 
 module = Path(__file__).parents[1] / "custom_components/tapo_ir/frontend/tapo-ir-setup.js"
 with sync_playwright() as pw:
     browser = pw.chromium.launch()
-    for width, height in [(360, 740), (844, 390), (1080, 820)]:
-        page = browser.new_page(viewport=dict(width=width, height=height))
+
+    def exercise(width, height):
+        page = browser.new_page(viewport={"width": width, "height": height})
         page.set_default_timeout(2400)
         errors = []
         page.on("pageerror", lambda err: errors.append(str(err)))
         page.set_content(
             "<style>body{margin:0;background:#f4f6f8}</style><tapo-ir-setup></tapo-ir-setup>"
         )
-        page.add_script_tag(path=str(module))
+        load_panel(page, module)
         page.evaluate("""()=>{
           window.customIcons={phu:{getIconList:async()=>[{name:"living-room"}]},
             bad:{getIconList:async()=>{ throw Error("Missing pack") }}};
@@ -139,12 +142,12 @@ with sync_playwright() as pw:
         assert calls[2]["session"] == calls[3]["session"]
         assert len([m for m in calls if "create" in m["type"]]) == 1
         assert calls[-3]["keys"] == [
-            dict(label=k, code='{"pwm":26,"pulse":"1,2"}') for k in ("Speed", "Timer")
+            {"label": k, "code": '{"pwm":26,"pulse":"1,2"}'} for k in ("Speed", "Timer")
         ]
         assert calls[-1]["changes"] == [
-            dict(icon="mdi:fan"),
-            dict(key_name="canonical-0", icon="mdi:fan"),
-            dict(key_name="canonical-1", icon="mdi:timer"),
+            {"icon": "mdi:fan"},
+            {"key_name": "canonical-0", "icon": "mdi:fan"},
+            {"key_name": "canonical-1", "icon": "mdi:timer"},
         ]
         assert calls[-1] == calls[-2]
         click("another")
@@ -207,4 +210,7 @@ with sync_playwright() as pw:
         assert not errors, errors
         print(width, "passed")
         page.close()
+
+    for width, height in SIZES:
+        exercise(width, height)
     browser.close()

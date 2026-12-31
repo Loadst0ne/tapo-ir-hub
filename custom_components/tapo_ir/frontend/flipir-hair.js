@@ -1,276 +1,342 @@
-// A Tapo-owned companion for the Home Assistant /hair route.
-// Never enter the HAIR component tree, intercept a request or change a HAIR form.
-(() => {
-  const tag = "tapo-flipir-hair";
-  if (customElements.get(tag)) return;
+// A Tapo-owned row in Home Assistant's standard app bar. No floating window.
+import { analyze, copyButton, escape as esc, icon, iconButton, renderMatch, resultStyles } from "./flipir-ui.js?v=2.3.0rc7";
+import { applyNames, compareSaved, planNames, readCatalog } from "./flipir-catalog.js?v=2.3.0rc7";
 
-  const esc = (s) =>
-    String(s ?? "").replace(/[&<>"']/g, (c) =>
-      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
-    );
-  const wave = `<svg width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true">
-    <path d="M3 11v4m5-9v14m5-17v20m5-15v10m5-7v4" stroke="currentColor"
-      stroke-width="2.6" stroke-linecap="round"/></svg>`;
-  const arrow = `<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
-    <path d="m4 11 5-5 5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
-      fill="none" stroke-linejoin="round"/></svg>`;
-  const css = `
-    :host {
-      color:var(--primary-text-color,#132f38);--muted:var(--secondary-text-color,#455f67);
-      --bg:var(--card-background-color,#fff);--line:var(--divider-color,#d6e4e6);
-      --accent:light-dark(#006c66,#80e3d4);--soft:light-dark(#e6f6f2,#123d39);
-      color-scheme:light dark;position:fixed;inset:auto max(12px,env(safe-area-inset-right))
-        max(12px,env(safe-area-inset-bottom)) auto;
-      font:14px/1.45 var(--paper-font-body1_-_font-family,system-ui);
-      width:min(350px,calc(100vw - 24px));box-sizing:border-box;padding:0;margin:0;
-      max-height:calc(100dvh - 36px);overflow:auto;overscroll-behavior:contain;
-      border:1px solid var(--line);border-radius:18px;background:var(--bg);
-      box-shadow:0 10px 38px #05232c26,0 2px 9px #05232c14;
-      z-index:1000;overflow-wrap:anywhere;
+const tag = "tapo-flipir-hair";
+const onPanel = () => /^\/hair(?:\/|$)/.test(location.pathname);
+const css = `
+  ${resultStyles}
+  :host {
+    display:block;min-width:0;box-sizing:border-box;container-type:inline-size;
+    color:var(--primary-text-color,#142f36);background:var(--card-background-color,#fff);
+    --muted:var(--secondary-text-color,#4c626a);--line:var(--divider-color,#d4e3e5);
+    --fi-ink:#006c66;--fi-soft:#e1f5ef;
+    font:14px/1.4 var(--paper-font-body1_-_font-family,system-ui);
+    overflow-wrap:anywhere;white-space:normal;letter-spacing:normal;
+    border-bottom:1px solid var(--line)
+  }
+  :host([dark]) {color-scheme:dark;--fi-ink:#88eedb;--fi-soft:#163e3a;
+    --card-background-color:var(--ha-card-background,#19272d);
+    --primary-text-color:#f1f8f9;--muted:#bed1d4;--line:#3b5458;--fi-border:#829da2}
+  *{box-sizing:border-box;min-width:0}
+  header,button,.actions,.bar,.pick,.field,.status {display:flex;align-items:center;gap:8px}
+  header,main {margin-inline:auto;max-width:1132px;padding-inline:16px}
+  header {gap:4px;padding-block:4px}
+  button {font:inherit;line-height:1.3;font-weight:650;min-height:44px;border:0;padding:0 10px;
+    border-radius:11px;cursor:pointer;color:var(--fi-ink);justify-content:center;background:transparent}
+  button:disabled {cursor:default;opacity:.65}
+  button:hover:not(:disabled),.pick:hover{background:var(--fi-soft)}
+  button:focus-visible,.pick:focus-within,input:focus-visible{outline:2px solid var(--fi-ink);outline-offset:-3px}
+  #toggle {text-align:start;flex:1;justify-content:flex-start;padding:3px 8px;gap:10px}
+  .mark{color:var(--fi-ink);background:var(--fi-soft);width:38px;height:38px;border-radius:12px;
+    display:grid;place-items:center;flex:none}
+  #brief,.title,.hub,.current-hub{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  .current-hub{display:none}
+  #brief{flex:1;color:var(--primary-text-color,#142f36);font-size:15px}
+  .brand {display:grid;text-align:left;flex:0 1 170px}
+  .hub {font-weight:500;color:var(--muted);font-size:12px}
+  .score{flex:none;font-size:13px;font-variant-numeric:tabular-nums}
+  main{overflow:auto;overscroll-behavior:contain;max-height:min(40dvh,380px);
+    border-top:1px solid var(--line);padding-block:10px 14px;scroll-padding:12px}
+  .layout{display:grid;gap:12px;align-items:start;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  p{margin:4px 0 8px;color:var(--muted)}
+  .actions {flex-wrap:wrap;gap:6px;margin-top:6px}
+  .primary{background:var(--fi-ink);color:var(--card-background-color,#fff);padding-inline:14px}
+  .primary:hover:not(:disabled){background:var(--fi-ink);filter:brightness(.94)}
+  .field,.pick{display:flex;min-height:46px;gap:10px;border-bottom:1px solid var(--line)}
+  .field .fi:not(button *),.pick .fi {color:var(--muted)}
+  .field strong,.pick strong{flex:1}
+  .fi-flow .fi-button {margin-inline-start:auto}
+  summary {cursor:pointer;color:var(--fi-ink);padding:12px 4px;min-height:44px;font-weight:600}
+  summary:focus-visible {outline:2px solid var(--fi-ink);outline-offset:-2px}
+  small{color:var(--muted);font-size:13px}
+  .choices{display:grid;gap:2px 6px;grid-template-columns:repeat(auto-fit,minmax(min(142px,100%),1fr))}
+  .pick{cursor:pointer;padding:3px 6px;border-radius:6px;gap:6px}
+  .pick.remote{grid-column:1/-1}
+  .pick input{accent-color:var(--fi-ink);width:20px;height:20px;flex:none;margin:0}
+  .pick small{font-size:12px}
+  .pick:not(.remote) .fi{width:16px;height:16px}
+  .pick span{display:grid;gap:2px}
+  .status {color:var(--fi-ink);font-weight:600;margin:8px 0 0}
+  .error{color:var(--error-color,#ab3124)}
+  #copy-field{width:100%;min-height:44px;background:transparent;border:1px solid var(--line);
+    font:inherit;font-size:16px;color:inherit;border-radius:9px;padding-inline:8px}
+  @container(max-width:680px){
+    header,main{padding-inline:8px}
+    header{gap:0}
+    #toggle{padding:2px 5px;display:grid;grid-template-columns:32px minmax(0,1fr) auto 20px;
+      column-gap:7px;row-gap:1px}
+    .mark{grid-row:1/3;width:32px;height:34px;border-radius:10px}
+    .brand{grid-column:2;display:flex;align-items:baseline;gap:6px}
+    .title{font-size:12px;flex:none}
+    .hub{font-size:12px}
+    .score{grid-row:1;grid-column:3;font-size:12px}
+    #brief{grid-row:2;grid-column:2/4;font-size:14px}
+    #toggle>.fi{grid-row:1/3;grid-column:4}
+    .layout{grid-template-columns:minmax(0,1fr);gap:6px}
+    .actions{margin-top:4px}
+  }
+  @container(max-width:410px){
+    .hub,#toggle[aria-expanded=true] #brief{display:none}
+    #toggle[aria-expanded=true] .current-hub{display:block;grid-row:2;grid-column:2/4;
+      color:var(--primary-text-color,#142f36);font-size:14px}
+  }
+  @container(max-width:290px){
+    header{flex-wrap:wrap} #toggle{flex-basis:100%}
+    header .fi-button:first-of-type{margin-left:auto}
+  }
+  @media(max-height:470px){main{max-height:32dvh}header{padding-block:1px}}
+  @media(max-height:600px){
+    @container(max-width:680px){
+      .review .intro{display:flex;align-items:center;gap:6px}
+      .review .intro p{display:none}
+      .review .actions{margin:0;flex:none}
     }
-    :host([dark]) {color-scheme:dark;--bg:var(--card-background-color,#17262c);
-      color:var(--primary-text-color,#eef8f8);--line:var(--divider-color,#355158);
-      --muted:var(--secondary-text-color,#becfd2)}
-    :host(:not([dark])) {color-scheme:light}
-    :host([small]) {width:auto;max-width:calc(100vw - 24px);border-radius:24px}
-    :host([small]) #toggle {padding:9px 14px;min-height:44px}
-    :host([small]) #brief,:host([small]) #hub {display:none}
-    :host([small]) .mark {background:none;width:21px;height:24px}
-    :host([small]) .mark svg {width:19px}
-    :host([notice]) {inset:max(10px,env(safe-area-inset-top)) 12px auto auto}
-    :host([notice]) #toggle > svg {visibility:hidden}
-    * {box-sizing:border-box}
-    button,select {font:inherit;color:inherit;cursor:pointer;background:none;border:0;min-height:40px;
-      font-weight:600;border-radius:10px;line-height:1.3}
-    button:disabled {cursor:default;opacity:.7}
-    button:hover,select:hover {background:var(--soft);color:var(--accent)}
-    button:focus-visible,select:focus-visible,a:focus-visible,summary:focus-visible {
-      outline:2px solid var(--accent);outline-offset:-3px}
-    #toggle {display:flex;align-items:center;text-align:left;gap:11px;width:100%;padding:13px 15px;
-      background:transparent;color:inherit}
-    #toggle[aria-expanded=true] > svg {transform:rotate(180deg)}
-    #toggle > svg {color:var(--muted);flex:none}
-    .mark {width:40px;height:40px;display:grid;place-items:center;border-radius:13px;
-      color:var(--accent);background:var(--soft);flex:none}
-    .title {display:block;font-weight:700;line-height:1.5;font-size:13px;color:var(--accent)}
-    #hub {color:var(--muted);font-weight:500}
-    .label {flex:auto;min-width:0}
-    #brief,.title {display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-    #brief {font-size:15px;letter-spacing:-.015em;font-weight:650;margin-top:2px}
-    main {border-top:1px solid var(--line);padding:14px 16px 10px}
-    p {margin:0 0 9px;color:var(--muted)}
-    h3 {font-size:18px;line-height:1.25;margin:0 0 5px;letter-spacing:-.02em}
-    .hint {padding:10px 12px;background:var(--soft);color:var(--accent);border-radius:10px}
-    .stat {color:var(--muted);font-size:13px}
-    select {width:100%;background:var(--bg);padding:6px 8px;margin-bottom:10px;border:1px solid var(--line)}
-    a {color:var(--accent);font-size:13px;text-underline-offset:3px}
-    #install {display:block;width:100%;background:var(--accent);color:var(--bg)}
-    .row,footer {display:flex;align-items:center;justify-content:space-between;gap:8px}
-    .row {border-bottom:1px solid var(--line);padding:3px 0}
-    .row span {font-size:13px;color:var(--muted)}
-    .row button {padding:5px 9px;color:var(--accent);flex:none}
-    .names {margin:8px 0 4px;max-height:215px;overflow:auto}
-    footer {padding:4px 10px;border-top:1px solid var(--line)}
-    footer button {font-size:13px;padding:5px 7px;color:var(--muted)}
-    .error {color:var(--error-color,#c04238)}
-    input {width:100%;margin-top:6px;background:var(--bg);color:inherit;border:1px solid var(--line);
-      padding:8px;border-radius:8px;font-size:16px}
-    @media(max-height:440px){:host{max-height:calc(100dvh - 22px);bottom:10px}
-      #toggle{padding:8px 12px;position:sticky;top:0;background:var(--bg)}}
-  `;
-
-  class FlipIR extends HTMLElement {
-    constructor() {
-      super();
-      this.attachShadow({ mode: "open" });
-      this.shadowRoot.addEventListener("click", (e) => this.clicked(e));
-      this.shadowRoot.addEventListener("change", (e) => {
-        if (e.target.id === "profiles") {
-          this.selected = e.target.value;
-          this.render();
-          this.el("profiles").focus();
-        }
-      });
-      this.shadowRoot.addEventListener("keydown", (e) => {
-        if (e.key === "Escape" && this.expanded) {
-          e.stopPropagation();
-          this.toggle();
-        }
-      });
-    }
-    el(id) { return this.shadowRoot.getElementById(id); }
-
-    update(message) {
-      this.data = message;
-      this.selected = "";
-      this.error = "";
-      this.busy = false;
-      clearTimeout(this.timer);
-      this.removeAttribute("small");
-      this.removeAttribute("notice");
-      this.toggleAttribute("dark", !!this.hass.themes?.darkMode);
-      this.render();
-      // A manual popover can show a result above a native editor dialog.
-      // Keep the editor's focus and leave the entire form interactive.
-      if (this.showPopover) {
-        if (this.matches(":popover-open")) this.hidePopover();
-        this.setAttribute("popover", "manual");
-        this.showPopover();
-        const box = this.getBoundingClientRect();
-        if (document.elementFromPoint(box.left + 20, box.top + 20) !== this) {
-          this.expanded = false;
-          this.setAttribute("notice", "");
-          this.render();
-        }
-      }
-      this.shrink();
-    }
-    shrink() {
-      clearTimeout(this.timer);
-      if (this.expanded) return;
-      this.timer = setTimeout(() => {
-        // Move behind a still-open modal once its transient hint has been shown.
-        if (this.hasAttribute("notice")) {
-          this.removeAttribute("popover");
-          this.removeAttribute("notice");
-        }
-        this.setAttribute("small", "");
-      }, 7000);
-    }
-    disconnectedCallback() { clearTimeout(this.timer); }
-    toggle() {
-      this.expanded = !this.expanded;
-      this.removeAttribute("small");
-      this.removeAttribute("notice");
-      this.render();
-      this.el("toggle").focus({ preventScroll: true });
-      this.shrink();
-    }
-    async clicked(event) {
-      const button = event.target.closest("button");
-      if (!button) return;
-      if (button.id === "toggle") this.toggle();
-      if (button.id === "reset") restart(false);
-      if (button.id === "pause") restart(true);
-      if (button.id === "install" && !this.busy) {
-        const sample = this.data;
-        this.busy = true;
-        this.error = "";
-        this.render();
-        try {
-          await this.hass.callWS({
-            type: "tapo_ir/reference", entry_id: sample.entry_id, action: "install",
-          });
-          // The server rechecks the last capture after the index is built.
-        } catch (error) {
-          if (!this.isConnected || sample !== this.data) return;
-          this.error = error.message || "Could not set up the reference. Try again.";
-          this.busy = false;
-          this.render();
-        }
-      }
-      if (button.dataset.copy) {
-        const value = button.dataset.copy;
-        try {
-          await navigator.clipboard.writeText(value);
-          button.textContent = "Copied";
-        } catch {
-          // Clipboard access can be unavailable on a local HTTP address.
-          this.el("copy-field")?.remove();
-          const input = document.createElement("input");
-          input.id = "copy-field";
-          input.value = value;
-          input.readOnly = true;
-          input.setAttribute("aria-label", "Select and copy this name");
-          button.closest(".row").after(input);
-          input.focus();
-          input.select();
-        }
-      }
-    }
-    row(title, name, fallback = "Unmatched") {
-      const copy = name
-        ? `<button data-copy="${esc(name)}" aria-label="Copy ${esc(title)}">Copy</button>`
-        : "";
-      return `<div class="row"><div><span>${esc(title)}</span><br><b>${esc(name || fallback)}</b></div>${copy}</div>`;
-    }
-    render() {
-      const { hub, state, result: r, revision, presses, trimmed } = this.data;
-      let brief, content;
-      if (state === "setup") {
-        brief = this.busy ? "Building the local index…" : "Identify this remote";
-        content = `<h3>Recognize buttons as you learn</h3>
-          <p>Download Flipper-IRDB once from GitHub (22 MB). Matching runs on this server. Your first capture is included.</p>
-          ${this.error ? '<p class="error" role="alert">' + esc(this.error) + '</p>' : ""}
-          <button id="install" ${this.busy ? "disabled" : ""}>${this.busy ? "Building index…" : "Enable FlipIR Auto-ID"}</button>`;
-      } else if (state === "error") {
-        brief = "Reference unavailable";
-        content = "<p>Check the local FlipIR index and try another button. HAIR can still learn normally.</p>";
-      } else {
-        const { leaders, candidates, matched, distinct, ignored, raw, suggestion } = r;
-        const partial = matched < distinct || ignored > 0;
-        const pick = leaders === 1 ? candidates[0] : candidates.find((c) => c.path === this.selected);
-        // The list can be capped. Only claim agreement when every leader
-        // is present and each one has a single name for the latest button.
-        const last = candidates[0]?.labels.at(-1);
-        const common = leaders > 1 && leaders === candidates.length && last &&
-          candidates.every((c) => c.labels.at(-1) === last) ? last : null;
-        const hint = pick?.labels.at(-1);
-        const title = !leaders ? "No match yet" : partial ? "Partial match" :
-          leaders > 1 ? "Shared codes" : distinct === 1 ? "Possible match" : "Closest match";
-        brief = !leaders ? "No match · Try a different button" :
-          leaders > 1 ? `${leaders} profiles · ${common || (suggestion ? "Try " + suggestion : "Try another button")}` :
-          `${partial ? "Partial · " : distinct === 1 ? "Possible · " : ""}${pick.name}${hint ? " · " + hint : ""}`;
-        const counts = `${matched} of ${distinct} distinct signals matched`;
-        const notes = [];
-        const repeats = presses - distinct - ignored;
-        if (!trimmed && repeats > 0) notes.push(`${repeats} repeat${repeats === 1 ? "" : "s"} counted once`);
-        if (ignored) notes.push(`${ignored} skipped`);
-        if (raw) notes.push(`${raw} compared by timing`);
-        if (trimmed) notes.push("Oldest samples omitted");
-        content = `<h3>${title}</h3>
-          <p class="stat">${counts}${notes.length ? " · " + notes.join(" · ") : ""}</p>`;
-        if (suggestion || !leaders || leaders > 1 || distinct < 2 || partial) {
-          content += `<p class="hint">${suggestion
-            ? "Try <b>" + esc(suggestion) + "</b> next to narrow the list."
-            : "Learn a different button on this remote to compare more signals."}</p>`;
-        }
-        if (leaders > 1) {
-          if (!pick && common) content += this.row("Latest button · All profiles agree", common);
-          content += `<select id="profiles" aria-label="Matching profiles">
-            <option value="">${leaders} tied profiles${leaders > candidates.length ? " · first " + candidates.length : ""}</option>
-            ${candidates.map((c) => `<option value="${esc(c.path)}" ${c === pick ? "selected" : ""}>${esc(c.name)} · ${esc(c.category)}</option>`).join("")}
-          </select>`;
-        }
-        if (pick) {
-          const url = "https://github.com/Lucaslhm/Flipper-IRDB/blob/" +
-            encodeURIComponent(revision) + "/" + pick.path.split("/").map(encodeURIComponent).join("/");
-          content += this.row("Remote", pick.name);
-          const buttons = pick.labels.map((name, i) =>
-            this.row(i === pick.labels.length - 1 ? "Latest button" : "Button " + (i + 1),
-              name, pick.hits[i] ? "Multiple names" : "No match"));
-          content += `<div class="names">${buttons.reverse().join("")}</div>
-            <a target="_blank" rel="noopener noreferrer" href="${esc(url)}">${esc(pick.category)} · View on Flipper-IRDB ↗</a>`;
-        }
-      }
-      this.shadowRoot.innerHTML = `<style>${css}</style>
-        <button id="toggle" aria-expanded="${!!this.expanded}" aria-label="FlipIR Auto-ID · ${esc(hub)} · ${esc(brief)}">
-          <span class="mark">${wave}</span>
-          <span class="label" role="status" aria-live="polite">
-            <span class="title">FlipIR Auto-ID<span id="hub"> · ${esc(hub)}</span></span>
-            <span id="brief">${esc(brief)}</span>
-          </span>${arrow}
-        </button>
-        ${this.expanded ? `<main>${content}</main><footer>
-          <button id="reset" title="Clear all FlipIR samples in this tab">Start over</button>
-          <button id="pause" title="Pause FlipIR until you leave HAIR">Pause for this visit</button>
-        </footer>` : ""}`;
+    @container(min-width:780px){
+      .review{grid-template-columns:minmax(210px,1fr) minmax(0,2fr)}
+      .pick.remote{grid-column:span 2}
     }
   }
-  customElements.define(tag, FlipIR);
+`;
 
+class FlipIR extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this.shadowRoot.addEventListener("click", (event) => this.clicked(event));
+    this.shadowRoot.addEventListener("change", ({ target }) => {
+      if (target.id === "profiles") {
+        this.selected = target.value;
+        this.notice = "";
+        this.render("profiles");
+      } else if (target.type === "checkbox") {
+        this.review[Number(target.value)].checked = target.checked;
+        this.el("apply").disabled = !this.review.some((c) => c.checked);
+      }
+    });
+    this.shadowRoot.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && this.expanded && !this.busy) {
+        event.stopPropagation();
+        if (this.review) this.cancel();
+        else this.toggle();
+      }
+    });
+  }
+  el(id) { return this.shadowRoot.getElementById(id); }
+  update(message) {
+    this.last = this.data = message;
+    this.review = null;
+    this.notice = this.error = this.selected = "";
+    this.busy = false;
+    this.toggleAttribute("dark", !!this.hass.themes?.darkMode);
+    this.render();
+  }
+  toggle() {
+    this.expanded = !this.expanded;
+    this.render("toggle");
+  }
+  cancel() {
+    this.review = null;
+    this.notice = this.error = "";
+    this.render("review");
+  }
+  async clicked(event) {
+    const btn = event.target.closest("button");
+    if (!btn || this.busy) return;
+    const id = btn.id;
+    if (id === "toggle") return this.toggle();
+    if (id === "reset" || id === "pause") return this.restart(id === "pause");
+    if (id === "cancel") return this.cancel();
+    if (btn.dataset.copy) {
+      const value = btn.dataset.copy;
+      try {
+        await navigator.clipboard.writeText(value);
+        btn.innerHTML = icon("match");
+        btn.setAttribute("aria-label", "Copied");
+      } catch {
+        // Local HTTP sessions may only support manual selection.
+        this.el("copy-field")?.remove();
+        const input = document.createElement("input");
+        input.id = "copy-field";
+        input.value = value;
+        input.readOnly = true;
+        input.setAttribute("aria-label", "Select and copy this name");
+        btn.closest(".field,.fi-name,.fi-flow").after(input);
+        input.focus();
+        input.select();
+      }
+      return;
+    }
+
+    const data = this.data;
+    const current = () => {
+      const hass = document.querySelector("home-assistant")?.hass;
+      return this.isConnected && data === this.data && onPanel() && !document.hidden &&
+        hass?.user?.is_admin && hass.connection === this.hass.connection;
+    };
+    const send = (request) => this.hass.connection.sendMessagePromise(request);
+    this.error = this.notice = "";
+    this.busy = true;
+    this.render();
+    let focus = id;
+    try {
+      if (id === "install") {
+        await this.hass.callWS({ type:"tapo_ir/reference", entry_id:data.entry_id, action:"install" });
+        // The server rechecks this tab's current capture after installation.
+      } else if (id === "saved") {
+        const next = data.savedCount ? this.last : await compareSaved(send, data);
+        if (!current()) return;
+        this.data = next;
+        this.selected = "";
+      } else if (id === "review") {
+        const remote = await readCatalog(send, data);
+        if (!current()) return;
+        const plan = planNames(remote, this.view);
+        if (plan.length) {
+          this.review = plan;
+          focus = "choice0";
+        } else this.notice = "No unnamed buttons or default remote name to update.";
+      } else if (id === "apply" && this.review) {
+        const changes = this.review.filter((c) => c.checked);
+        if (!changes.length) return;
+        const { done, error } = await applyNames(send, data, this.view, changes, current);
+        if (!current()) return;
+        this.review = null;
+        this.notice = `${done}/${changes.length} verified in HAIR.`;
+        if (error) this.error = error;
+        else this.notice += " Reopen Sniffer if its list still shows the old names.";
+        focus = "review";
+      }
+    } catch (err) {
+      if (current()) this.error = err.message || "This action is unavailable in HAIR.";
+    } finally {
+      if (this.data === data || (id === "saved" && this.data?.result && this.busy)) {
+        this.busy = false;
+        this.render(focus);
+        this.el("status")?.scrollIntoView({ block:"nearest" });
+      }
+    }
+  }
+  field(title, name, symbol) {
+    return `<div class="field">${icon(symbol)}<small>${esc(title)}</small><strong>${esc(name)}</strong>
+      ${copyButton(title, name)}</div>`;
+  }
+  reviewMarkup() {
+    return `<div class="layout review"><div class="intro">
+        <strong>Save names in HAIR Sniffer</strong>
+        <p>Only checked names will change.</p>
+        <div class="actions"><button class="primary" id="apply" ${this.review.some(c => c.checked) ? "" : "disabled"}>
+          ${icon("match")} Save names</button>
+          ${iconButton("cancel","Cancel review","close")}</div>
+      </div><div class="choices">${this.review.map((c, i) => `<label class="pick${c.id ? "" : " remote"}">
+        <input id="choice${i}" type="checkbox" value="${i}" ${c.checked ? "checked" : ""}>
+        ${icon(c.id ? "key" : "remote")}<span><small>${esc(c.id ? this.buttonTitle(c.index) : c.old || "Remote")}</small>
+        <strong>${esc(c.value)}</strong></span></label>`).join("")}</div></div>`;
+  }
+  buttonTitle(i) {
+    return i === this.view.index ? "Latest button" : i > this.view.index
+      ? "Saved " + (i - this.view.index) : "Button " + (i + 1);
+  }
+  matchMarkup() {
+    if (this.review) return this.reviewMarkup();
+    const { selected, labels, index } = this.view;
+    const rows = labels.flatMap((name, i) => name && i !== index ?
+      [this.field(this.buttonTitle(i), name, "key")] : []);
+    const saved = this.data.savedCount;
+    return `<div class="layout"><div>${renderMatch(this.view, this.data.revision, true)}
+      <div class="actions">${this.data.catalog ? `${selected || labels.some(Boolean)
+        ? `<button id="review" class="primary">${icon("edit")} Review names</button>` : ""}
+        ${iconButton("saved", saved ? "Exclude saved HAIR buttons" : "Compare saved HAIR buttons",
+          "saved", `aria-pressed="${!!saved}"`)}${saved ? `<small>+${saved} saved</small>` : ""}` : ""}
+      </div></div>
+      ${rows.length ? `<details ${this.clientWidth > 680 ? "open" : ""}>
+        <summary>Other buttons (${rows.length})</summary>${rows.reverse().join("")}</details>` : ""}</div>`;
+  }
+  render(focus) {
+    const { hub, state, result, presses, trimmed, omitted, active } = this.data;
+    const previous = this.shadowRoot.activeElement?.id;
+    let brief, content, score = "";
+    if (state === "setup") {
+      brief = this.busy ? "Building the local index…" : "Identify this remote";
+      content = `<p>Download Flipper-IRDB once (22 MB). Matching runs locally, including this capture.</p>
+        <button id="install" class="primary">${icon("saved")} Enable FlipIR Auto-ID</button>`;
+    } else if (state === "error") {
+      brief = "Reference unavailable";
+      content = "<p>Check the local index and try another button. HAIR can still learn normally.</p>";
+    } else {
+      this.view = analyze(result, {path:this.selected, active, trimmed, omitted});
+      if (!trimmed && !this.data.savedCount)
+        this.view.duplicates = Math.max(result.duplicates, presses-result.distinct-result.ignored);
+      const {leaders, selected, label, suggestion, badge, matched, distinct} = this.view;
+      score = `${matched}/${distinct}`;
+      const model = leaders === 1 ? (badge === "Closest match" ? "" : badge + " · ") + selected.name :
+        leaders ? `${leaders} profiles` : "No match";
+      brief = [model, label || (suggestion ? "Try " + suggestion : "")].filter(Boolean).join(" · ");
+      if (this.expanded) content = this.matchMarkup();
+    }
+    this.shadowRoot.innerHTML = `<style>${css}</style><header>
+      <button id="toggle" aria-expanded="${!!this.expanded}" aria-label="FlipIR Auto-ID · ${esc(hub)} · ${esc(brief)}"
+        title="${esc(hub)} · ${esc(brief)}">
+        <span class="mark">${icon("wave")}</span>
+        <span class="brand"><span class="title">FlipIR Auto-ID</span><span class="hub">${esc(hub)}</span></span>
+        <span id="brief" role="status" aria-live="polite">${esc(brief)}</span>
+        <span class="current-hub" aria-hidden="true">${esc(hub)}</span>
+        <span class="score">${score}</span>${icon(this.expanded ? "up" : "down")}
+      </button>
+      ${iconButton("reset","Clear this tab’s FlipIR samples","reset")}
+      ${iconButton("pause","Pause FlipIR for this visit","pause")}
+    </header>
+    ${this.expanded ? `<main aria-busy="${this.busy}">
+      ${content}
+      ${this.error || this.notice ? `<div class="status ${this.error ? "error" : ""}" id="status" role="status">
+        ${icon(this.error ? "partial" : "match")}<span>${esc([this.notice,this.error].join(" "))}</span></div>` : ""}
+      </main>` : ""}`;
+    if (this.busy) {
+      this.shadowRoot.querySelectorAll("button,input,select").forEach((e) => { e.disabled = true; });
+    } else if (focus || previous) {
+      const target = this.el(focus || previous);
+      target?.focus({ preventScroll:true });
+      target?.scrollIntoView({block:"nearest"});
+    }
+  }
+}
+
+// Use HA's own measured second header row. The row is outside HAIR's
+// tab strip and scroll surface. Never patch the panel or touch an editor.
+function appBar() {
+  const root = document.querySelector("home-assistant");
+  if (!root) return null;
+  const roots = [root];
+  for (const node of roots) {
+    if (node.shadowRoot) roots.push(node.shadowRoot);
+    const panel = node.querySelector("ha-panel-ir-devices");
+    const bar = panel?.shadowRoot?.querySelector("ha-top-app-bar-fixed");
+    if (bar) return bar;
+    for (const host of node.querySelectorAll(
+      "home-assistant-main,ha-drawer,partial-panel-resolver,ha-panel-custom,ha-panel-resolver"
+    )) if (host.shadowRoot && !roots.includes(host.shadowRoot)) roots.push(host.shadowRoot);
+  }
+  return null;
+}
+
+function mount(card) {
+  const bar = appBar();
+  if (!bar) return false;
+  if (card.parentElement === bar) return true;
+  if (bar.shadowRoot?.querySelector('slot[name="subRow"]') && !bar.querySelector('[slot="subRow"]')) {
+    card.slot = "subRow";
+    bar.append(card);
+  } else {
+    // Older HA shells: participate in normal document flow, never float.
+    card.removeAttribute("slot");
+    bar.prepend(card);
+  }
+  return true;
+}
+
+if (!customElements.get(tag)) {
+  customElements.define(tag, FlipIR);
   let visit, paused = false, retry;
-  const onPanel = () => /^\/hair(?:\/|$)/.test(location.pathname);
   const unsubscribe = async (stop) => {
     try { await stop?.(); } catch { /* Already disconnected. */ }
   };
@@ -322,11 +388,20 @@
         if (!["match", "setup", "error"].includes(message.state)) return;
         if (!active.card) {
           active.card = document.createElement(tag);
+          active.card.restart = restart;
           active.card.setAttribute("aria-label", "FlipIR Auto-ID");
-          document.body.append(active.card);
         }
         active.card.hass = current;
         active.card.update(message);
+        if (!mount(active.card)) {
+          let count = 0;
+          const card = active.card;
+          const place = () => {
+            if (active === visit && active.card === card && onPanel() && !mount(card) && ++count < 40)
+              setTimeout(place, 125);
+          };
+          setTimeout(place, 125);
+        }
       }, { type: "tapo_ir/flipir/subscribe" });
       if (active === visit) active.stop = stop;
       else await unsubscribe(stop);
@@ -340,4 +415,4 @@
   window.addEventListener("pagehide", end);
   document.addEventListener("visibilitychange", () => refresh());
   refresh();
-})();
+}

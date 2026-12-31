@@ -8,13 +8,14 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from panel_fixture import SIZES, load_panel, visible_match
 from playwright.sync_api import sync_playwright
 from test_irdb import capture, db, fixture, nec, rca
 
 module = Path(__file__).parents[1] / "custom_components/tapo_ir/frontend/tapo-ir-setup.js"
 
 
-def exercise(browser, width, height, index):
+def exercise(browser, width, height, index, *, large=False, icons=None, shots=None):
     page = browser.new_page(viewport={"width": width, "height": height})
     page.set_default_timeout(3200)
     errors = []
@@ -23,11 +24,11 @@ def exercise(browser, width, height, index):
     page.set_content(
         "<style>body{margin:0;background:#f4f6f8}</style><tapo-ir-setup></tapo-ir-setup>"
     )
-    if len(sys.argv) > 2:
-        page.add_script_tag(path=sys.argv[2])
-    page.add_script_tag(path=str(module))
+    if icons:
+        page.add_script_tag(path=icons)
+    load_panel(page, module)
     page.expose_function("lookup", lambda codes: db.identify(index, codes))
-    large = len(sys.argv) > 1
+    observations = []
     if large:
         codes = [rca(n) for n in (47, 55, 251, 9)]
         counts = [11, 6, 2, 1]
@@ -66,14 +67,27 @@ def exercise(browser, width, height, index):
         page.locator("#" + name).click()
 
     def snap(name):
-        if len(sys.argv) > 3:
-            page.screenshot(path=str(Path(sys.argv[3]) / f"{name}-{width}.png"), full_page=True)
+        if shots:
+            shots.mkdir(exist_ok=True, parents=True)
+            page.screenshot(path=shots / f"{name}-{width}.png", full_page=True)
 
     def check(n):
         page.wait_for_function("n=>panel.lookup?.result?.leaders===n", arg=n)
         assert page.evaluate(
             "document.documentElement.scrollWidth<=innerWidth && panel.scrollWidth<=panel.clientWidth"
         )
+        check_layout()
+
+    def check_layout():
+        assert page.locator("#reference").evaluate("""el=>{
+          const controls=[...el.querySelectorAll("button,select,a,summary")]
+            .map(e=>e.getBoundingClientRect()).filter(b=>b.width && b.height);
+          return [el,...el.querySelectorAll(".fi-flow,.fi-name,.refactions,.pair")].every(
+            node=>node.scrollWidth<=node.clientWidth+1) &&
+            controls.every((a,i)=>a.width>=43.9 && a.height>=43.9 &&
+            controls.slice(i+1).every(b=>a.right<=b.left+.1||a.left+.1>=b.right||
+              a.bottom<=b.top+.1||a.top+.1>=b.bottom));
+        }"""), (width, height)
 
     def reference():
         return page.locator("#reference").text_content()
@@ -94,6 +108,7 @@ def exercise(browser, width, height, index):
         if not i:
             click("retryMatch")
         check(n)
+        observations.append(visible_match(page.locator("#reference")))
         assert page.locator("#reference .flipir-title").inner_text() == "FlipIR Auto-ID"
         assert page.locator("#label").input_value() == f"Button {i + 1}"
         assert page.evaluate("panel.device.name") == ""
@@ -101,6 +116,7 @@ def exercise(browser, width, height, index):
             assert page.locator("#profiles option").count() == n + 1
             assert page.locator("#useName").count() == 0
             page.locator("#profiles").select_option(label=expected + " · TVs")
+            check_layout()
             assert (
                 page.locator("#reference .source")
                 .get_attribute("href")
@@ -112,6 +128,9 @@ def exercise(browser, width, height, index):
             snap("narrow")
         if n == 1:
             snap("closest")
+            page.locator("#reference summary").click()
+            check_layout()
+            page.locator("#reference summary").click()
         if i == 0:
             click("useLabel")
             assert not page.locator("#label").input_value().startswith("Button ")
@@ -139,6 +158,12 @@ def exercise(browser, width, height, index):
     )
     click("save")
     click("another")
+    saved = page.evaluate("requests.find(r=>r.type==='tapo_ir/remote/create')")
+    assert saved["name"] == expected
+    assert saved["keys"][0]["label"] == "My own name"
+    assert [k["label"] for k in saved["keys"][1:]] == db.identify(index, codes)["candidates"][0][
+        "labels"
+    ][1:]
     assert page.evaluate("!panel.lookup")
     click("change")
     page.locator("#remote").select_option(value="tv")
@@ -164,6 +189,7 @@ def exercise(browser, width, height, index):
     assert not errors, errors
     page.close()
     print(width, "FlipIR Auto-ID passed")
+    return observations, saved["name"], [k["label"] for k in saved["keys"]]
 
 
 def needle():
@@ -174,6 +200,14 @@ if __name__ == "__main__":
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
         index = Path(sys.argv[1]) if len(sys.argv) > 1 else fixture(tmp)
         browser = pw.chromium.launch()
-        for w, h in [(360, 740), (844, 390), (1080, 820)]:
-            exercise(browser, w, h, index)
+        for w, h in SIZES:
+            exercise(
+                browser,
+                w,
+                h,
+                index,
+                large=len(sys.argv) > 1,
+                icons=sys.argv[2] if len(sys.argv) > 2 else None,
+                shots=Path(sys.argv[3]) if len(sys.argv) > 3 else None,
+            )
         browser.close()

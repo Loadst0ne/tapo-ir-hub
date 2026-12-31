@@ -278,6 +278,9 @@ async def run(tmp):
         hass, conn, dict(id=9, **target), "test_capture", "test_timeout", keep_listening=True
     )
     await wait_for(lambda: methods[0].count("startIrReceiveMode") == 7 and rx.capturing, 5)
+    # A hub ACK precedes completion of HAIR's service call. Cancel once
+    # HAIR has processed the successful re-arm and owns that window.
+    await hass.async_block_till_done()
     verify(True)
     captures = [call.args[1] for call in conn.send_event.call_args_list if call.args[0] == 9]
     assert [evt["type"] for evt in captures] == ["test_capture", "test_capture"], captures
@@ -321,12 +324,147 @@ async def run(tmp):
     assert events[-1]["result"]["candidates"][0]["labels"][-1] == "Menu"
     assert methods[0].count("stopIrReceiveMode") == 9 and not methods[1]
     print("Sniffer repeat identified the latest button without adding evidence")
+    replay = await check_interoperability(hass, companion, conn, events[-1], rx.entity_id)
+    await check_playback(hass, conn, replay, reg, hubs, tmp)
+    assert not methods[1]
     companion.subscriptions.pop(25)()
     await monitor.async_stop()
-    print("ALL PASSED")
+    return replay
+
+
+async def check_playback(hass, conn, replay, reg, hubs, tmp):
+    """Round trip a Tapo export via HAIR's Wig parser, importer and native sender."""
+    from hair import config_flow, wig_format
+    from hair import websocket_api as hair
+    from hair.ir_command import ProntoCommand
+
+    from custom_components.tapo_ir.waveforms import wig_export
+
+    assert hass.config.config_dir == tmp
+    emitters = {
+        reg.async_get_entity_id("infrared", "tapo_ir", c.hub_id + "_infrared_emitter") for c in hubs
+    }
+    assert len(emitters) == 2 and None not in emitters
+    assert {s.entity_id for s in await config_flow._async_get_emitters(hass)} == emitters
+    assert set(await config_flow._async_get_native_receivers(hass)) == {
+        c.ir_receiver.entity_id for c in hubs
+    }
+    profile = replay["event"]["result"]["candidates"][0]
+    device = {
+        "name": profile["name"],
+        "keys": [{"name": str(i), "label": label} for i, label in enumerate(profile["labels"])],
+    }
+    raw = {"key_list": [dict(row, name=str(i)) for i, row in enumerate(replay["codes"])]}
+    export = wig_export(device, raw)
+    assert not export["skipped"]
+    text = json.dumps(export["wig"])
+    parsed = wig_format.parse_wig(text)
+    assert parsed.wig and parsed.wig.name == replay["after"]["label"]
+    assert [s.alias for s in parsed.wig.signals] == profile["labels"]
+    await inspect.unwrap(hair.ws_wigs_upload)(
+        hass, conn, {"id": 44, "text": text, "filename": "fixture.json"}
+    )
+    conn.send_error.assert_not_called()
+    assert conn.send_result.call_args.args[1]["success"]
+    # Replace the API even on the selected fake hub. No real network calls.
+    emitter = reg.async_get_entity_id("infrared", "tapo_ir", hubs[0].hub_id + "_infrared_emitter")
+    with patch.object(hubs[0].api, "async_query_hub", AsyncMock(return_value={})) as send:
+        for i, signal in enumerate(parsed.wig.signals):
+            await native.async_send_command(hass, emitter, ProntoCommand(signal.pronto))
+            assert send.await_count == i + 1 and send.await_args.args[0] == "sendIrCmd"
+            sent = send.await_args.args[1]["data"]
+            source = replay["codes"][i]
+            assert sent["pwm"] == source["pwm"]
+            # Pronto rounds each interval to a carrier cycle and closes the final gap.
+            actual = [int(n) for n in sent["pulse"].split(",")]
+            expected = [int(n) for n in source["pulse"].split(",")]
+            assert len(actual) in (len(expected), len(expected) + 1)
+            assert all(abs(a - b) <= 26 for a, b in zip(actual, expected))
+    print(
+        "HAIR discovered both emitters, imported all three Tapo buttons and played them on the selected simulated hub."
+    )
+
+
+async def check_interoperability(hass, companion, conn, event, receiver):
+    """Compare actual handler results and verify the temporary Sniffer catalog."""
+    from hair import websocket_api as hair
+
+    from custom_components.tapo_ir import websocket
+
+    catalog = event["catalog"]
+    device_id = catalog["device_id"]
+
+    async def read():
+        await inspect.unwrap(hair.ws_get_unknown_device)(
+            hass, conn, {"id": 40, "device_id": device_id}
+        )
+        conn.send_error.assert_not_called()
+        return conn.send_result.call_args.args[1]
+
+    before = await read()
+    assert before["id"] == device_id and before["source"] == "sniffed"
+    assert before["label"] == "Remote 1"
+    signals = {row["id"]: row for row in before["signals"]}
+    assert len(signals) == len(catalog["signals"]) == 3
+    codes = []
+    for target in catalog["signals"]:
+        row = signals[target["id"]]
+        assert row["source"] == "sniffed" and not row.get("alias")
+        assert row["fingerprint"] == target["fingerprint"]
+        assert receiver in row.get("last_heard_by", [])
+        assert row["raw_timings"] and row["frequency"]
+        codes.append(
+            {
+                "pwm": round(1_000_000 / row["frequency"]),
+                "pulse": ",".join(str(abs(n)) for n in row["raw_timings"]),
+            }
+        )
+    await inspect.unwrap(websocket.ws_reference)(
+        hass,
+        companion,
+        {"id": 41, "entry_id": event["entry_id"], "action": "match", "codes": codes},
+    )
+    companion.send_error.assert_not_called()
+    assert companion.send_result.call_args.args[1] == event["result"]
+    chosen = event["result"]["candidates"][0]
+    # All writes here target HAIR's in-memory test instance and temporary storage.
+    await inspect.unwrap(hair.ws_rename_unknown)(
+        hass, conn, {"id": 42, "device_id": device_id, "label": chosen["name"]}
+    )
+    assert conn.send_result.call_args.args == (42, {"label": chosen["name"]})
+    for target, name in zip(catalog["signals"], chosen["labels"], strict=True):
+        await inspect.unwrap(hair.ws_set_signal_alias)(
+            hass, conn, {"id": 43, "device_id": device_id, "signal_id": target["id"], "alias": name}
+        )
+        conn.send_error.assert_not_called()
+        assert conn.send_result.call_args.args == (43, {"alias": name})
+    after = await read()
+    assert after["label"] == chosen["name"]
+    renamed = {row["id"]: row for row in after["signals"]}
+    for target, name in zip(catalog["signals"], chosen["labels"], strict=True):
+        sid = target["id"]
+        assert renamed[sid]["alias"] == name
+        assert renamed[sid]["raw_timings"] == signals[sid]["raw_timings"]
+        assert renamed[sid]["code"] == signals[sid]["code"]
+    print(
+        "Tapo and HAIR matches agree. HAIR returned the saved remote and three aliases with original timings."
+    )
+    return {"event": event, "before": before, "after": after, "codes": codes}
+
+
+def source_digest(module):
+    """Match a separate browser run to this test and integration, ignoring CRLF."""
+    digest = hashlib.sha256()
+    for path in [Path(__file__), *sorted(module.rglob("*"))]:
+        if path.suffix in {".py", ".js", ".json"}:
+            name = path.relative_to(module).as_posix() if path != Path(__file__) else path.name
+            digest.update(name.encode() + b"\0" + path.read_bytes().replace(b"\r\n", b"\n"))
+    return digest.hexdigest()
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Assertions must be enabled.")
     if len(sys.argv) != 2:
         raise SystemExit(
             "Usage: python tests/hair_capture_smoke.py /path/to/HAIR/custom_components"
@@ -344,4 +482,13 @@ if __name__ == "__main__":
             ignore=shutil.ignore_patterns("__pycache__"),
         )
         sys.path[:0] = [tmp, str(hair_dir)]
-        asyncio.run(run(tmp))
+        replay = asyncio.run(run(tmp))
+        bundle = hair_dir / "hair/frontend/dist/ha-panel-ir-devices.js"
+        replay.update(
+            core=__version__,
+            hair=version,
+            source=source_digest(module),
+            bundle=hashlib.sha256(bundle.read_bytes().replace(b"\r\n", b"\n")).hexdigest(),
+        )
+        print("INTEROP_FIXTURE=" + json.dumps(replay, separators=(",", ":")))
+        print("ALL PASSED")

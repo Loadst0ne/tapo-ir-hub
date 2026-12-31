@@ -89,7 +89,9 @@ class FlipIRTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.messages), 1)
         self.assertEqual(result["presses"], 1)
         self.assertEqual(len(self.session.groups), 1)
-        for field in ("pulse", "pwm", "code", "signal_id", "device_id", "pronto", "raw_timings"):
+        self.assertEqual(result["catalog"]["device_id"], "remote")
+        self.assertEqual(result["catalog"]["signals"][0]["id"], "key")
+        for field in ("pulse", "pwm", "code", "pronto", "raw_timings"):
             self.assertNotIn('"' + field + '"', json.dumps(self.messages))
 
     async def test_disabled_unavailable_or_replaced_receiver_is_ignored(self):
