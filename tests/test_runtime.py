@@ -150,7 +150,8 @@ def load_runtime():
     module("homeassistant.helpers.entity_registry", async_get=Mock())
     module("homeassistant.helpers.entity", EntityCategory=SimpleNamespace(CONFIG="config", DIAGNOSTIC="diagnostic"),
            entity_sources=Mock())
-    module("homeassistant.helpers.dispatcher", async_dispatcher_connect=Mock())
+    module("homeassistant.helpers.dispatcher", async_dispatcher_connect=Mock(),
+           async_dispatcher_send=Mock())
     module("homeassistant.helpers.typing", ConfigType=dict)
     module("homeassistant.helpers.entity_platform", AddEntitiesCallback=object)
     module("homeassistant.helpers.update_coordinator", CoordinatorEntity=CoordinatorEntity,
@@ -197,6 +198,7 @@ def load_runtime():
     lifecycle.__package__ = PACKAGE
     spec.loader.exec_module(lifecycle)
     modules["lifecycle"] = lifecycle
+    modules["flipir"] = importlib.import_module(f"{PACKAGE}.flipir")
     return SimpleNamespace(**modules)
 
 

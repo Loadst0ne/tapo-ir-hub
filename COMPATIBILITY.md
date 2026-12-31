@@ -1,4 +1,4 @@
-# Tapo IR Hub 2.3.0rc5 compatibility review
+# Tapo IR Hub 2.3.0rc6 compatibility review
 
 Reviewed 2026-12-30 against upstream 2.1.0, the bundled icon commit 494a711 and local 2.2.1. Five forks expose ten branches. This candidate combines their compatible changes in one installable component. It keeps the existing config-entry version, protocol-based entity identities, direct and shared connection modes, and both dashboard cards.
 
@@ -66,6 +66,16 @@ Reviewed [HAIR 1.8.1](https://github.com/DAB-LABS/HAIR/tree/v1.8.1) on Home Assi
 With two simulated hubs, HAIR automatically found the capture switches in both platform load orders. The Sniffer opened and closed the selected switch. The command editor decoded a synthetic NEC frame, cancellation left an independently opened window alone, and the Fix flow rearmed after each of two distinct presses. The second hub received no calls. The command editor timed out after 30 seconds of silence. Physical reception through HAIR still needs a remote and an online hub after activation.
 
 Run `python tests/hair_capture_smoke.py /path/to/HAIR/custom_components` from the source tree in a development environment with Home Assistant 2026.12.4, HAIR 1.8.1 and their dependencies. The test starts a temporary configuration with two simulated hubs.
+
+### FlipIR on the HAIR page
+
+The Tapo integration registers its own Home Assistant frontend module. A visible administrator tab on `/hair` subscribes to `tapo_ir/flipir/subscribe`. The card lives outside HAIR's component tree. It does not access HAIR's forms, change its code or write to its catalog. Its only setup action is the existing opt-in Tapo reference installer.
+
+The server pairs a validated native Tapo frame with the [HAIR 1.8.1 signal monitor](https://github.com/DAB-LABS/HAIR/blob/v1.8.1/custom_components/hair/signal_monitor.py)'s `hair_signal_detected` event for the same available receiver within three seconds. It matches the original timings before Pronto quantization. Unpaired frames expire. The event must identify the receiver, remote and signal. User-fired events, Mirror rows, radio captures, other receivers and the Tapo wizard cannot populate a comparison. A change to the HAIR route or event format may prevent suggestions. Native learning works independently.
+
+Each subscription groups observations by Tapo entry, receiver and HAIR catalog device ID. Stable signal IDs and equivalent waveforms prevent repeated presses from adding evidence. HAIR may group similar remotes together or split one remote into several groups. Use **Start over** to clear the visit. Each tab keeps up to eight recent groups in server memory, up to 128 signals and 2 MB of pulse text per group. Older samples are dropped with a visible notice. No waveform is returned over the FlipIR subscription or written to the reference index. HAIR retains its own normal capture history.
+
+The temporary HA test rejected a non-admin subscription, then narrowed three synthetic profiles to two and one across the command editor and Fix flow. Run `python tests/flipir_hair_browser.py` with Playwright for the isolated UI test. Add `--hair /path/to/HAIR/custom_components/hair/frontend --index /path/to/flipper-677dcea60a-v1.sqlite3` to exercise an unmodified HAIR panel bundle and the pinned reference. With simulated Home Assistant responses, four sample codes narrowed 11 → 6 → 2 → 1 on phone portrait, phone landscape and desktop screens.
 
 ## Verification and remaining hardware work
 

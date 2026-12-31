@@ -6,6 +6,7 @@ uses a temporary config and simulated hub responses, including 30 s of silence.
 """
 
 import asyncio
+import hashlib
 import inspect
 import json
 import shutil
@@ -13,13 +14,15 @@ import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
+from zipfile import ZipFile
 
 from homeassistant import bootstrap, loader, setup
 from homeassistant import config_entries as ce
 from homeassistant.components import infrared as native
 from homeassistant.const import __version__
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import entity_registry as er
 
 
@@ -38,6 +41,22 @@ def sample(cmd):
     return {"recv_status": 0, "pwm": 26, "pulse": ",".join(map(str, frame))}
 
 
+def test_index(irdb, path):
+    """Local, synthetic profiles with three, two and one matching keys."""
+    archive = path.parent.parent / "fixture.zip"
+    with ZipFile(archive, "w") as z:
+        for name, buttons in (("One", 3), ("Two", 2), ("Three", 1)):
+            content = "Filetype: IR signals file\nVersion: 1\n"
+            for i, label in enumerate(("Menu", "Up", "Guide")[:buttons]):
+                content += (
+                    f"#\nname: {label}\ntype: parsed\nprotocol: NEC\n"
+                    f"address: 08 00 00 00\ncommand: {18 + i:02X} 00 00 00\n"
+                )
+            z.writestr(f"snapshot/TVs/Sample/{name}.ir", content)
+    with patch.object(irdb, "SHA256", hashlib.sha256(archive.read_bytes()).hexdigest()):
+        return {"ready": True, **irdb.build_index(archive, path)}
+
+
 async def run(tmp):
     from hair import receiver_window as rw
     from hair import (
@@ -47,7 +66,7 @@ async def run(tmp):
     )
     from hair import websocket_api as hws
 
-    from custom_components.tapo_ir import button, coordinator
+    from custom_components.tapo_ir import button, coordinator, irdb, websocket
 
     assert Path(coordinator.__file__).resolve().is_relative_to(tmp)
     hass = HomeAssistant(tmp)
@@ -140,6 +159,28 @@ async def run(tmp):
         }
     }
     await monitor.async_start()
+    hass.config.components.add("hair")
+    companion = Mock()
+    companion.subscriptions = {}
+    events = []
+    companion.send_event.side_effect = lambda mid, payload: events.append(payload)
+    websocket.async_register_websocket_api(hass)
+    command = "tapo_ir/flipir/subscribe"
+    handler, schema = hass.data["websocket_api"][command]
+    msg = {"type": command, "id": 25}
+    # Core elides schema validation for commands with no extra fields.
+    if callable(schema):
+        msg = schema(msg)
+    companion.user.is_admin = False
+    try:
+        handler(hass, companion, msg)
+    except Unauthorized:
+        assert not companion.subscriptions
+    else:
+        raise AssertionError("A non-admin was allowed to subscribe")
+    companion.user.is_admin = True
+    handler(hass, companion, msg)
+    assert 25 in companion.subscriptions
     assert set(monitor._receiver_subs) == set(native.async_get_receivers(hass))
     print("HAIR signal monitor automatically subscribed to both receivers")
     conn = Mock()
@@ -191,6 +232,7 @@ async def run(tmp):
     await wait_for(lambda: not rx.capturing)
     verify(False)
     print("Editor cancellation closed hub")
+    assert not events
     responses[0].append(sample(0xED12F708))
     await listen(hass, conn, dict(id=5, **target))
     verify(True)
@@ -198,6 +240,19 @@ async def run(tmp):
     verify(False)
     conn.send_error.assert_not_called()
     event = conn.send_event.call_args.args
+    await wait_for(lambda: events)
+    assert events[-1]["state"] == "setup"
+
+    # Install a fixture through the same handler with no network access.
+    async def local_install(hass, path):
+        return await hass.async_add_executor_job(test_index, irdb, path)
+
+    with patch.object(websocket, "_enable_reference", local_install):
+        await inspect.unwrap(websocket.ws_reference)(
+            hass, companion, {"id": 26, "entry_id": "virtual_h110_0", "action": "install"}
+        )
+    await wait_for(lambda: len(events) == 2)
+    assert events[-1]["result"]["leaders"] == 3, events
     print("Command editor", event[0], event[1]["type"], event[1].get("protocol"))
     assert (
         event[0] == 5
@@ -231,6 +286,12 @@ async def run(tmp):
     await wait_for(lambda: not rx.capturing)
     verify(False)
     print("Two distinct presses in HAIR multi-press Fix flow rearmed successfully")
+    await wait_for(lambda: len(events) == 4)
+    assert [row["result"]["leaders"] for row in events[1:]] == [3, 2, 1], events
+    assert events[-1]["result"]["candidates"][0]["labels"] == ["Menu", "Up", "Guide"]
+    assert all(row["receiver"] == rx.entity_id for row in events)
+    assert "pulse" not in json.dumps(events) and "pronto" not in json.dumps(events)
+    print("FlipIR matched the editor and Fix presses on one HAIR remote, narrowing 3 -> 2 -> 1")
     assert (
         methods[0].count("startIrReceiveMode") == methods[0].count("stopIrReceiveMode") == 7
         and not methods[1]
@@ -252,6 +313,15 @@ async def run(tmp):
         and not methods[1]
     )
     print("Quiet receiver stopped and editor timed out in", round(elapsed, 2), "seconds")
+    assert len(events) == 4
+    responses[0].append(sample(0xED12F708))
+    await sniffer(hass, conn, dict(id=11, on=True, **target))
+    await wait_for(lambda: len(events) == 5 and not rx.capturing)
+    assert events[-1]["presses"] == 4 and events[-1]["result"]["distinct"] == 3
+    assert events[-1]["result"]["candidates"][0]["labels"][-1] == "Menu"
+    assert methods[0].count("stopIrReceiveMode") == 9 and not methods[1]
+    print("Sniffer repeat identified the latest button without adding evidence")
+    companion.subscriptions.pop(25)()
     await monitor.async_stop()
     print("ALL PASSED")
 

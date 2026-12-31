@@ -14,3 +14,6 @@ secrets.yaml
 Thumbs.db
 .idea/
 .vscode/
+
+# Local release archives and UI previews
+/dist/

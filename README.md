@@ -76,7 +76,7 @@ Home Assistant stores the device icon on the primary `remote` entity and each bu
 
 ### FlipIR Auto-ID
 
-Learn a few different buttons and FlipIR Auto-ID will suggest matching remotes. It can also suggest which button to try next when several remotes share the same codes.
+Learn a few different buttons and FlipIR Auto-ID will suggest matching remotes. It can also suggest which button to try next when several remotes share the same codes. The Tapo wizard and [FlipIR in HAIR](#flipir-auto-id-in-hair) share one local index.
 
 1. On the hub's **Visit** page, choose **Enable FlipIR Auto-ID**. This downloads a pinned Flipper-IRDB archive from GitHub once for the whole server (about 22 MB). Allow about 100 MB of free space while indexing. The finished index uses about 36 MB.
 2. For a **New device**, you can leave the device and button names blank. Learn one button, then use **Add another button** to learn a different one. Repeated signals count once. A suggested next button can help distinguish the remaining profiles. The physical remote can still operate nearby appliances.
@@ -105,6 +105,18 @@ Both shared and direct connections expose native infrared entities. HAIR is opti
 - To learn in HAIR 1.8.1, select the hub's **IR receiver** in the command editor and choose **Listen**. In the Sniffer, tap that receiver's name to start or stop capture. Point the remote at the hub and press one button. The hub stops after one signal or 30 seconds. Choose **Listen** again for another button.
 - Opening HAIR, selecting a hub or listening on all receivers does not start learning on any hub. Cancelling a listen closes a window that HAIR opened for it. A capture you started separately stays open until stopped, a signal arrives or the timer expires.
 - Keep the hub's **IR capture** switch enabled for automatic learning. Existing receiver IDs may still end in `_manual`. You can still press **Listen for one IR signal (30 s)** on the hub page without HAIR. Native signals may trigger subscribed automations. The Tapo setup wizard keeps its own learning sessions private.
+
+#### FlipIR Auto-ID in HAIR
+
+Open HAIR as a Home Assistant administrator. In **Sniffer**, tap the Tapo receiver, or select that receiver and choose **Listen** in the command editor. Press a button on the physical remote. A **FlipIR Auto-ID** card appears on the HAIR page after HAIR accepts the signal. Tapo IR Hub supplies the card. No HAIR patch, extra dashboard resource or automation is needed.
+
+1. If prompted, expand the card and choose **Enable FlipIR Auto-ID** to install the shared Flipper-IRDB index. Keep HAIR open and the first button will be compared automatically. An existing index works immediately.
+2. Capture another button from the same remote. Watch the number of matching profiles and try the suggested next button if available. Repeats count once. When every tied profile agrees on a button, FlipIR can suggest that name before identifying the remote.
+3. Expand the card to compare profiles and copy a remote or button name. On a local HTTP connection the text may be selected for you to copy manually. When an editor dialog is open, the result appears as a brief notice. Close the dialog to use the card. You decide which names to enter in HAIR.
+
+FlipIR follows HAIR's remote groups separately for each Tapo receiver. Use **Start over** when changing remotes that share codes. This clears the tab's comparisons. **Pause for this visit** hides the card until you leave HAIR and return. Neither action changes HAIR's saved captures. The Tapo wizard has a separate, private learning session.
+
+The comparison belongs to the visible admin tab. It can reflect captures heard by HAIR while the tab is open, including a listen started elsewhere. Leaving the page, hiding the tab or disconnecting ends the comparison. Inactive groups expire after ten minutes. [Compatibility and privacy details](COMPATIBILITY.md#flipir-on-the-hair-page)
 
 ### Temporarily unplugging a hub
 

@@ -10,11 +10,13 @@ from homeassistant.components import infrared as ir
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .button import hub_device_info
+from .const import SIGNAL_NATIVE_FRAME
 from .coordinator import TapoIrCoordinator
 from .errors import TapoIrError
 from .ir_code import IrCodeError, parse_code_text
@@ -134,7 +136,11 @@ class TapoReceiver(_HubInfrared, ir.InfraredReceiverEntity):
             and self.available
             and not self.stop_requested.is_set()
         ):
-            hz, timings = decode_signal(parse_code_text(code))
+            sample = parse_code_text(code)
+            hz, timings = decode_signal(sample)
+            # Only in-process subscribers get the original timings. HAIR's
+            # normal receive path remains the authority on which frames it kept.
+            async_dispatcher_send(self.coordinator.hass, SIGNAL_NATIVE_FRAME, self, sample)
             self._handle_received_signal(ir.InfraredReceivedSignal(timings=timings, modulation=hz))
 
     async def _capture(self, manual: bool) -> HomeAssistantError | None:

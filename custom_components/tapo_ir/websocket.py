@@ -12,16 +12,18 @@ from zipfile import BadZipFile
 import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from . import irdb
 from .api import TapoIrError
 from .button import key_unique_id
 from .const import (
     DOMAIN,
+    SIGNAL_INDEX_READY,
     WS_CREATE_REMOTE,
     WS_DELETE_KEY,
     WS_DELETE_REMOTE,
@@ -32,6 +34,7 @@ from .const import (
     WS_STOP_LEARN,
 )
 from .coordinator import TapoIrCoordinator
+from .flipir import FlipIRSession
 from .ir_code import IrCodeError
 from .waveforms import wig_export
 
@@ -178,6 +181,18 @@ def _reference_path(hass):
     return Path(hass.config.path(DOMAIN, irdb.INDEX_NAME))
 
 
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "tapo_ir/flipir/subscribe"})
+@callback
+def ws_flipir_subscribe(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Subscribe only for the current visit. Never return captured waveforms."""
+    session = FlipIRSession(hass, connection, msg["id"])
+    connection.subscriptions[msg["id"]] = session.close
+    connection.send_result(msg["id"])
+
+
 def _install_reference(data, path):
     """Build in the executor, outside both the component and HA's registry storage."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -278,6 +293,7 @@ async def ws_reference(
         path = _reference_path(hass)
         if msg["action"] == "install":
             result = await _enable_reference(hass, path)
+            async_dispatcher_send(hass, SIGNAL_INDEX_READY, connection)
         elif msg["action"] == "saved":
             remote_id = msg.get("remote_device_id")
             if remote_id not in (c.data or {}) or not c.last_update_success or c.using_cached_data:
@@ -660,6 +676,7 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
     """Register all card API commands once at integration setup."""
     for command in (
         ws_hub,
+        ws_flipir_subscribe,
         ws_reference,
         ws_set_icons,
         ws_wig,

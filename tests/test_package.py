@@ -60,6 +60,22 @@ class PackageTests(unittest.TestCase):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, card_text)
 
+    def test_flipir_companion_is_self_contained_and_read_only(self) -> None:
+        script = (INTEGRATION / "frontend/flipir-hair.js").read_text(encoding="utf8")
+        self.assertIn("flipir-hair.js", (INTEGRATION / "frontend.py").read_text())
+        self.assertIn("tapo_ir/flipir/subscribe", script)
+        self.assertEqual(
+            set(re.findall(r'type: "([^"]+)"', script)),
+            {"tapo_ir/reference", "tapo_ir/flipir/subscribe"},
+        )
+        self.assertEqual(re.findall(r'action: "([^"]+)"', script), ["install"])
+        for text in (
+            "ha-panel-ir-devices", "hair/", "callService(", "sendIrCmd",
+            "localStorage", "sessionStorage", "fetch(",
+        ):
+            with self.subTest(text=text):
+                self.assertNotIn(text, script)
+
 
 if __name__ == "__main__":
     unittest.main()

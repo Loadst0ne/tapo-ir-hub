@@ -6,7 +6,9 @@ from typing import Final
 from homeassistant.const import Platform
 
 DOMAIN: Final = "tapo_ir"
-INTEGRATION_VERSION: Final = "2.3.0rc5"
+INTEGRATION_VERSION: Final = "2.3.0rc6"
+SIGNAL_NATIVE_FRAME: Final = f"{DOMAIN}_native_frame"
+SIGNAL_INDEX_READY: Final = f"{DOMAIN}_index_ready"
 
 PLATFORMS: list[Platform] = [
     Platform.BUTTON,

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.0rc6 • Unreleased
+
+- Show FlipIR Auto-ID on the HAIR page when HAIR captures a button through a Tapo hub. Reuse the local Flipper-IRDB index and offer the same opt-in setup from the card.
+- Group captures by receiver and HAIR remote. Compare tied profiles, see suggested next buttons and copy names without changing HAIR's labels or saved commands.
+- Keep comparisons in memory for the current admin visit. Clear them on demand or pause the companion while continuing to learn in HAIR.
+
 ## 2.3.0rc5 • Unreleased
 
 - Let HAIR open the selected H110's learning mode from the command editor or Sniffer. Each hub advertises its own **IR capture** switch and the time remaining to receive a single signal.

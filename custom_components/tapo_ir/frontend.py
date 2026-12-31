@@ -36,3 +36,4 @@ async def async_register_frontend(hass: HomeAssistant) -> None:
         hass,
         f"{FRONTEND_URL}/{CONTROL_CARD_FILENAME}?v={INTEGRATION_VERSION}",
     )
+    add_extra_js_url(hass, f"{FRONTEND_URL}/flipir-hair.js?v={INTEGRATION_VERSION}")
