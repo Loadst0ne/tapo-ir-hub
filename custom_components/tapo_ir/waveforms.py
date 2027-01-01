@@ -10,6 +10,19 @@ from .ir_code import IrCodeError
 MAX_TIMINGS = 4096
 MAX_DURATION_US = 2_000_000
 PRONTO_UNIT = 0.241246
+MIN_PERIOD = 17
+MAX_PERIOD = 49
+MIN_HZ = 20_001
+MAX_HZ = 58_823
+
+
+def _carrier_period(hz: int) -> int:
+    """Accept only carriers that also produce a supported integer Tapo period."""
+    if type(hz) is int and MIN_HZ <= hz <= MAX_HZ:
+        period = round(1_000_000 / hz)
+        if MIN_PERIOD <= period <= MAX_PERIOD:
+            return period
+    raise IrCodeError("Only modulated IR with a supported carrier is available")
 
 
 def _check(values: list[int]) -> None:
@@ -22,7 +35,7 @@ def _check(values: list[int]) -> None:
 def decode_signal(key: dict) -> tuple[int, list[int]]:
     """Tapo pwm is the integer carrier period in microseconds, not Hz."""
     period = key.get("pwm")
-    if type(period) is not int or not 17 <= period <= 49:
+    if type(period) is not int or not MIN_PERIOD <= period <= MAX_PERIOD:
         raise IrCodeError("Unavailable or unsupported IR carrier period")
     pulse = key.get("pulse")
     if not isinstance(pulse, str) or len(pulse) > MAX_TIMINGS * 10:
@@ -37,27 +50,33 @@ def decode_signal(key: dict) -> tuple[int, list[int]]:
 
 def encode_signal(hz: int, timings: list[int]) -> dict:
     """Build the hub-level sendIrCmd payload without creating a temporary key."""
-    if type(hz) is not int or not 20_001 <= hz <= 58_823:
-        raise IrCodeError("Only modulated IR with a supported carrier is available")
+    period = _carrier_period(hz)
     if not 3 <= len(timings) <= MAX_TIMINGS or any(
         type(v) is not int or (v <= 0 if i % 2 == 0 else v >= 0) for i, v in enumerate(timings)
     ):
         raise IrCodeError("Expected alternating positive marks and negative spaces")
     values = [abs(x) for x in timings]
     _check(values)
-    return {"data": {"pwm": round(1_000_000 / hz), "pulse": ",".join(map(str, values))}}
+    return {"data": {"pwm": period, "pulse": ",".join(map(str, values))}}
 
 
 def _pronto(key: dict) -> str:
     """Express a learning frame in carrier cycles, with HAIR's zero closing gap."""
     _, timings = decode_signal(key)
+    # At 17 µs the nearest word (70) decodes above the emitter limit.
+    # Word 71 still rounds to 17 µs. Compute cycles with the exported word.
     word = round(key["pwm"] / PRONTO_UNIT)
+    if round(1_000_000 / (word * PRONTO_UNIT)) > MAX_HZ:
+        word += 1
     period = word * PRONTO_UNIT
+    if _carrier_period(round(1_000_000 / period)) != key["pwm"]:
+        raise IrCodeError("IR carrier cannot be represented in Pronto")
     if timings[-1] < 0:
         timings.pop()
     cycles = [round(abs(t) / period) for t in timings]
     if any(not 1 <= c <= 65535 for c in cycles):
         raise IrCodeError("Pulse duration cannot be represented in Pronto")
+    _check([round(c * period) for c in cycles])
     cycles.append(0)
     return " ".join(f"{x:04X}" for x in (0, word, len(cycles) // 2, 0, *cycles))
 

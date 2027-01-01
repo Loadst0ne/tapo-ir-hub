@@ -16,7 +16,10 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.dispatcher import (
+    async_dispatcher_connect,
+    async_dispatcher_send,
+)
 
 from . import irdb
 from .api import TapoIrError
@@ -37,6 +40,8 @@ from .coordinator import TapoIrCoordinator
 from .flipir import FlipIRSession
 from .ir_code import IrCodeError
 from .waveforms import wig_export
+
+_LEARN_READY = f"{DOMAIN}/learn/ready"
 
 
 def _coordinators(hass: HomeAssistant) -> list[TapoIrCoordinator]:
@@ -478,6 +483,37 @@ async def ws_create_remote(
 @websocket_api.require_admin
 @websocket_api.websocket_command(
     {
+        vol.Required("type"): "tapo_ir/key/check",
+        vol.Required("entry_id"): cv.string,
+        vol.Required("remote_device_id"): cv.string,
+        vol.Required("label"): vol.All(cv.string, vol.Length(min=1, max=64)),
+        vol.Required("code"): vol.All(cv.string, vol.Length(min=1, max=2_000_000)),
+    }
+)
+@websocket_api.async_response
+async def ws_check_key(hass, connection, msg) -> None:
+    """Refresh one hub and reconcile the interrupted key from fresh device data."""
+    try:
+        coordinator = _entry_coordinator(hass, msg["entry_id"])
+        remote_id = msg["remote_device_id"]
+        await coordinator.async_refresh_after_mutation()
+        remote = next((r for r in _remote_choices(hass, coordinator) if r["id"] == remote_id), None)
+        if remote is None:
+            raise HomeAssistantError("Remote unavailable on the selected hub")
+        checked = await coordinator.manager.async_check_key(remote_id, msg["label"], msg["code"])
+        if checked["state"] == "verified" and not any(
+            k["key_name"] == checked["key_name"] for k in remote["buttons"]
+        ):
+            raise HomeAssistantError("Hub inventory is still updating. Check again.")
+    except (HomeAssistantError, TapoIrError, IrCodeError) as err:
+        _send_error(connection, msg["id"], err)
+        return
+    connection.send_result(msg["id"], {**checked, "remote": remote})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
         vol.Required("type"): WS_SAVE_KEY,
         vol.Optional("entry_id"): cv.string,
         vol.Required("remote_device_id"): cv.string,
@@ -605,6 +641,23 @@ async def ws_delete_remote(
 
 @websocket_api.require_admin
 @websocket_api.websocket_command(
+    {vol.Required("type"): _LEARN_READY, vol.Required("session"): cv.string}
+)
+@callback
+def ws_learn_ready(hass, connection, msg) -> None:
+    """Notify only the tab and capture that requested private Tapo learning."""
+
+    @callback
+    def ready(owner, session, remaining):
+        if owner is connection and session == msg["session"]:
+            connection.send_event(msg["id"], {"session": session, "remaining": remaining})
+
+    connection.subscriptions[msg["id"]] = async_dispatcher_connect(hass, _LEARN_READY, ready)
+    connection.send_result(msg["id"])
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
     {
         vol.Required("type"): WS_LEARN,
         vol.Optional("remote_device_id"): cv.string,
@@ -629,8 +682,16 @@ async def ws_learn(
             raise HomeAssistantError("Learning requires a remote_device_id or entry_id")
         if coordinator.using_cached_data or not coordinator.last_update_success:
             raise HomeAssistantError("Hub is offline. Check its connection first.")
+        session = msg.get("session")
+
+        def ready(remaining: float) -> None:
+            async_dispatcher_send(hass, _LEARN_READY, connection, session, remaining)
+
         result = await coordinator.manager.async_capture_signal(
-            msg.get("remote_device_id"), msg["timeout"], session=msg.get("session")
+            msg.get("remote_device_id"),
+            msg["timeout"],
+            session=session,
+            on_ready=ready if session else None,
         )
     except (HomeAssistantError, TapoIrError) as err:
         _send_error(connection, msg["id"], err)
@@ -682,10 +743,12 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
         ws_wig,
         ws_list,
         ws_create_remote,
+        ws_check_key,
         ws_save_key,
         ws_rename_remote,
         ws_delete_key,
         ws_delete_remote,
+        ws_learn_ready,
         ws_learn,
         ws_stop_learn,
     ):

@@ -2,7 +2,7 @@
 import {
   analyze, escape as text, icon, iconButton, normalized, renderMatch,
   resultStyles, uniqueNames, validName,
-} from "./flipir-ui.js?v=2.3.0";
+} from "./flipir-ui.js?v=2.3.1";
 const glyph = (name) => `<ha-icon icon="${text(name)}" aria-hidden="true"></ha-icon>`;
 const emptyButton = () => ({ label: "", icon: "", code: null });
 const styles = `
@@ -202,6 +202,7 @@ class TapoIrSetup extends HTMLElement {
     this.$("actions").onclick = (ev) => {
       const action = ev.target.closest("button")?.id;
       if (action === "reload") {
+        if (this.partial && this.rows.length) return this.checkPartial();
         this.entry = null;
         this.start();
       }
@@ -459,12 +460,20 @@ class TapoIrSetup extends HTMLElement {
     const auto = this.matchEnabled && !this.rows[this.index].label.trim();
     if (!auto && !this.validate(this.index)) return;
     const gen = this.generation;
-    this.session = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+    const session = this.session = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
     this.lock("learning");
     this.actions(["stop", "Stop learning"]);
-    this.notice("Press the remote button now. Listening for up to 30 seconds…");
+    this.notice("Starting learning…");
+    let unsubscribe;
     try {
-      const result = await this.call("learn", { session: this.session, timeout: 30 });
+      unsubscribe = await this.ha.connection.subscribeMessage?.((event) => {
+        if (gen === this.generation && this.phase === "learning" &&
+            session === this.session && event.session === session && event.remaining > 0)
+          this.notice(`Press the remote button now. Listening for up to ${Math.ceil(event.remaining)} seconds…`);
+      }, { type: "tapo_ir/learn/ready", session });
+      if (gen !== this.generation) return;
+      if (this.phase !== "learning") throw Error("Learning stopped.");
+      const result = await this.call("learn", { session, timeout: 30 });
       if (gen !== this.generation) return;
       if (this.phase === "stopping") throw Error("Learning stopped.");
       if (!result.verified || !result.code) throw Error("No usable signal. Try again.");
@@ -489,6 +498,7 @@ class TapoIrSetup extends HTMLElement {
       );
     } finally {
       if (gen === this.generation) this.session = null;
+      try { await unsubscribe?.(); } catch { /* Already disconnected. */ }
     }
   }
   async stop() {
@@ -547,13 +557,62 @@ class TapoIrSetup extends HTMLElement {
     } catch (err) {
       if (gen !== this.generation) return;
       this.partial = `${count} of ${keys.length} confirmed. ${err.message || "Save failed."} Check the hub before retrying.`;
-      if (!count) return this.showPartial();
       // Preserve icon choices for confirmed additions. Never retry IR writes automatically.
     }
-    this.rows = [];
+    this.rows = this.rows.slice(count);
     this.clearEvidence();
     this.saved = count;
+    if (!count) return this.showPartial();
     await this.saveIcons();
+  }
+  async checkPartial() {
+    const gen = this.generation, d = this.device, row = this.rows[0];
+    this.lock("checking");
+    this.notice("Checking the hub…");
+    try {
+      if (!d.id) {
+        const hub = await this.call("hub");
+        if (gen !== this.generation) return;
+        if (!hub.ready) throw Error("Hub unavailable.");
+        this.remotes = hub.remotes;
+        this.partial = "";
+        this.details();
+        this.notice("Drafts kept. Check existing devices before creating this remote again.");
+        return;
+      }
+      // Only the first pending write could have reached the hub. The rest
+      // are untouched local drafts. Never replay a request on Check hub.
+      const result = await this.call("key/check", {
+        remote_device_id: d.id, label: row.label.trim(), code: row.code,
+      });
+      if (gen !== this.generation) return;
+      if (result.remote?.id !== d.id || !["verified", "absent", "conflict"].includes(result.state))
+        throw Error("Missing device confirmation.");
+      const fresh = result.remote;
+      const key = fresh.buttons.find((k) => k.key_name === result.key_name);
+      if (result.state === "verified" && (!key || d.buttons.some(k => k.key_name === key.key_name)))
+        throw Error("Button identity changed.");
+      this.device = fresh;
+      this.remotes = this.remotes.map((r) => r.id === fresh.id ? structuredClone(fresh) : r);
+      this.partial = "";
+      if (result.state === "verified") {
+        this.rows.shift();
+        this.saved++;
+        if (row.icon) {
+          key.icon = row.icon;
+          this.changes.set(key.key_name, { key_name: key.key_name, icon: row.icon });
+        }
+        return this.saveIcons();
+      }
+      this.edit(0);
+      this.notice(result.state === "absent"
+        ? "Button not found. Your drafts are ready to review and save."
+        : "That name is on the hub, but the signal could not be verified. Review or rename the draft.", true);
+    } catch (err) {
+      if (gen !== this.generation) return;
+      this.showPartial();
+      this.notice((err.message || "Check failed.") + " Drafts kept. Check again.", true);
+    }
   }
   showPartial() {
     this.lock("error");
@@ -592,6 +651,11 @@ class TapoIrSetup extends HTMLElement {
     if (!this.saved) {
       this.details();
       this.notice("Icons saved in Home Assistant.");
+      return;
+    }
+    if (this.rows.length) {
+      this.edit(0);
+      this.notice("Interrupted button verified. Review the remaining drafts before saving.");
       return;
     }
     this.phase = "saved";

@@ -268,6 +268,7 @@ assert.match(drafts._message, /does not expose/);
 
 const creating = new Card();
 creating.setConfig({});
+creating._hubs = card._hubs;
 creating._selectedHub = "hub-a";
 creating._newRemoteName = "New TV";
 creating._call = async () => ({
@@ -277,6 +278,36 @@ creating._load = async () => {};
 await creating._saveRow({ id: creating._draftRows[0].id, label: "Source", code: '{"pwm":26,"pulse":"100,200"}' });
 assert.equal(creating._selectedButton, "vendor-key");
 assert.equal(creating._previews.get("saved-vendor-key"), '{"pwm":26,"pulse":"100,200"}');
+
+const pinned = new Card();
+pinned.setConfig({ default_hub: "hub-a" });
+let visibleHubs = card._hubs;
+const createdOn = [];
+pinned._call = async (m) => {
+  if (m.type === "tapo_ir/remotes/list") return { hubs: visibleHubs };
+  createdOn.push(m.entry_id);
+  throw Error("Synthetic write");
+};
+await pinned._load();
+pinned._newRemoteName = "Fan";
+Object.assign(pinned._draftRows[0], {label:"Speed",code:'{"pwm":26,"pulse":"560,560,560"}'});
+visibleHubs = card._hubs.slice(1);
+await pinned._load();
+assert.equal(pinned._selectedHub, "hub-a");
+assert.equal(pinned._learningAnchor(), null);
+assert.match(pinned.shadowRoot.innerHTML, /Hub unavailable/);
+await pinned._saveRow(pinned._draftRows[0]);
+assert.equal(createdOn.length, 0);
+visibleHubs = card._hubs;
+await pinned._load();
+assert.equal(pinned._learningAnchor().entry_id, "hub-a");
+assert.equal(pinned._draftRows[0].label, "Speed");
+assert.ok(pinned._draftRows[0].code);
+visibleHubs = card._hubs.slice(1);
+await pinned._load();
+pinned._onChange({ target: {dataset: {field:"hub"}, value:"hub-b"} });
+await pinned._saveRow(pinned._draftRows[0]);
+assert.deepEqual(createdOn, ["hub-b"]);
 
 card._rowEdits.set("saved-power", { label: "Wrong remote" });
 card._previews.set("saved-power", "old-code");

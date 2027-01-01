@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from copy import deepcopy
-from datetime import datetime, timezone
-from enum import Enum, IntFlag, auto
 import importlib
-from pathlib import Path
 import sys
-from types import ModuleType, SimpleNamespace
 import unittest
+from copy import deepcopy
+from datetime import UTC, datetime
+from enum import Enum, IntFlag, auto
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 ROOT = Path(__file__).parents[1] / "custom_components" / "tapo_ir"
@@ -159,7 +159,7 @@ def load_runtime():
     module("homeassistant.helpers.issue_registry", async_create_issue=Mock(), async_delete_issue=Mock(),
            IssueSeverity=SimpleNamespace(WARNING="warning"))
     module("homeassistant.util")
-    module("homeassistant.util.dt", utcnow=lambda: datetime.now(timezone.utc))
+    module("homeassistant.util.dt", utcnow=lambda: datetime.now(UTC))
     module("homeassistant.components")
     module("homeassistant.components.infrared",
            InfraredEmitterEntity=type("Emitter",(),{}),
@@ -295,9 +295,11 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         api = SimpleNamespace(async_connect=AsyncMock(side_effect=runtime.api.TapoIrConnectionError("offline")),
                               async_close=AsyncMock())
         entry = SimpleNamespace(options={}, data={}, entry_id="entry", title="Hub")
-        with patch.object(runtime.lifecycle, "_build_api", return_value=api):
-            with self.assertRaises(HAError):
-                await runtime.lifecycle.async_setup_entry(object(), entry)
+        with (
+            patch.object(runtime.lifecycle, "_build_api", return_value=api),
+            self.assertRaises(HAError),
+        ):
+            await runtime.lifecycle.async_setup_entry(object(), entry)
         api.async_close.assert_awaited_once()
 
     async def test_failed_first_refresh_shuts_down_coordinator(self):
@@ -305,10 +307,12 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         coordinator = SimpleNamespace(async_config_entry_first_refresh=AsyncMock(side_effect=HAError("offline")),
                                       async_shutdown=AsyncMock())
         entry = SimpleNamespace(options={}, data={}, entry_id="entry", title="Hub")
-        with patch.object(runtime.lifecycle, "_build_api", return_value=api), \
-             patch.object(runtime.lifecycle, "TapoIrCoordinator", return_value=coordinator):
-            with self.assertRaises(HAError):
-                await runtime.lifecycle.async_setup_entry(object(), entry)
+        with (
+            patch.object(runtime.lifecycle, "_build_api", return_value=api),
+            patch.object(runtime.lifecycle, "TapoIrCoordinator", return_value=coordinator),
+            self.assertRaises(HAError),
+        ):
+            await runtime.lifecycle.async_setup_entry(object(), entry)
         coordinator.async_shutdown.assert_awaited_once()
 
     async def test_shared_refresh_is_fresh_and_checks_health(self):
@@ -428,7 +432,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         ]})
         hass = SimpleNamespace(config=SimpleNamespace(path=lambda *p: "test"))
         connection = SimpleNamespace(send_result=Mock(), send_error=Mock())
-        message = dict(id=12, entry_id="hub", remote_device_id="box", action="saved")
+        message = {"id": 12, "entry_id": "hub", "remote_device_id": "box", "action": "saved"}
         with patch.object(ws, "_entry_coordinator", return_value=selected) as resolve:
             await ws.ws_reference(hass, connection, {**message, "remote_device_id": "other"})
             selected.using_cached_data = True
@@ -448,7 +452,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         hass = SimpleNamespace(config=SimpleNamespace(path=lambda *p: "test"),
                                async_add_executor_job=AsyncMock(return_value={"leaders": 1}))
         connection = SimpleNamespace(send_result=Mock(), send_error=Mock())
-        message = dict(id=2, entry_id="hub", action="match")
+        message = {"id": 2, "entry_id": "hub", "action": "match"}
         with patch.object(ws, "_entry_coordinator", return_value=selected):
             await ws.ws_reference(hass, connection, message)
             await ws.ws_reference(hass, connection, {**message, "codes": [{"pulse":"3"*40000}]*51})
@@ -568,10 +572,30 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 wf.encode_signal(hz, values)
 
+    def test_wig_carriers_round_trip_through_pronto(self):
+        wf = runtime.waveforms
+        for period in range(17, 50):
+            raw = {"name": "a", "pwm": period, "pulse": "9000,4500,560,560,560"}
+            report = wf.wig_export(
+                {"name": "Fan", "keys": [{"name": "a", "label": "Speed"}]},
+                {"key_list": [raw]},
+            )
+            self.assertEqual(report["skipped"], [])
+            words = [int(v, 16) for v in report["wig"]["signals"][0]["pronto"].split()]
+            carrier = words[1] * 0.241246
+            timings = [round(c * carrier) * (-1 if i % 2 else 1) for i, c in enumerate(words[4:-1])]
+            hz = round(1_000_000 / carrier)
+            self.assertEqual(wf.encode_signal(hz, timings)["data"]["pwm"], period)
+        for hz in (20_000, 20_001, 20_202, 58_824):
+            with self.assertRaises(ValueError):
+                wf.encode_signal(hz, [560, -560, 560])
+        for hz, pwm in ((20_203, 49), (58_823, 17)):
+            self.assertEqual(wf.encode_signal(hz, [560, -560, 560])["data"]["pwm"], pwm)
+
     def test_wig_only_exports_portable_signals(self):
-        buttons = [dict(name=n, label="Speed") for n in ("a", "b", "c", "d")]
+        buttons = [{"name": n, "label": "Speed"} for n in ("a", "b", "c", "d")]
         raw = [
-            dict(name=n, pwm=26, pulse=p)
+            {"name": n, "pwm": 26, "pulse": p}
             for n, p in zip("abcd", ["9000,4500,560", "9000,4500,564,10000", None, "opaque"])
         ]
         report = runtime.waveforms.wig_export(
@@ -663,7 +687,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(sw.async_turn_on(), sw.async_turn_on())
         self.assertTrue(sw.is_on)
         end = datetime.fromisoformat(rx.extra_state_attributes["window_ends_at"])
-        self.assertTrue(0 < (end - datetime.now(timezone.utc)).total_seconds() <= 30)
+        self.assertTrue(0 < (end - datetime.now(UTC)).total_seconds() <= 30)
         self.assertFalse(await c.manager.async_stop_learning())
         self.assertFalse(other_sw.is_on)
         await asyncio.wait_for(rx._task, 2)
@@ -767,9 +791,11 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         c, rx, sw = await self.capture_pair()
         c.api.async_query_hub.side_effect = [{}, HAError("stop failed"), {}, {}]
         await sw.async_turn_on()
-        with self.assertLogs(runtime.infrared._LOGGER, level="WARNING"):
-            with self.assertRaisesRegex(HAError, "stop failed"):
-                await sw.async_turn_off()
+        with (
+            self.assertLogs(runtime.infrared._LOGGER, level="WARNING"),
+            self.assertRaisesRegex(HAError, "stop failed"),
+        ):
+            await sw.async_turn_off()
         self.assertFalse(sw.is_on)
         self.assertFalse(c.manager._lock.locked())
         await sw.async_turn_on()
@@ -802,10 +828,10 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_pluck_routes_only_to_requested_observer(self):
         c = self.coordinator()
         c.last_update_success = True
-        c.data = {"fan": {"keys": [dict(name="key1", id=7, label="Speed", slug="speed")]}}
-        raw = dict(
-            device_id="fan", key_list=[dict(name="key1", id=7, pwm=26, pulse="9000,4500,560")]
-        )
+        c.data = {"fan": {"keys": [{"name": "key1", "id": 7, "label": "Speed", "slug": "speed"}]}}
+        raw = {
+            "device_id": "fan", "key_list": [{"name": "key1", "id": 7, "pwm": 26, "pulse": "9000,4500,560"}]
+        }
         c.api.async_get_raw_remote = AsyncMock(return_value=raw)
         c.api.async_query_hub = AsyncMock()
         c.api.async_fire = AsyncMock()
@@ -1016,6 +1042,88 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             callback("updated", parent)
             entries.async_schedule_reload.assert_called_once_with("ir")
 
+    async def test_reconcile_reads_the_selected_device_without_writing(self):
+        c = self.coordinator()
+        key = {
+            "name": "key9",
+            "display_name": base64.b64encode(b"Timer").decode(),
+            "pwm": 26,
+            "pulse": "900,450,500",
+        }
+        raw = {"device_id": "fan", "key_list": [key]}
+        c.api.async_get_raw_remote = AsyncMock(return_value=raw)
+        c.api.async_query_child = AsyncMock()
+        c.async_refresh_after_mutation = AsyncMock()
+        conn = SimpleNamespace(send_result=Mock(), send_error=Mock())
+        msg = {
+            "entry_id": "ir",
+            "remote_device_id": "fan",
+            "id": 3,
+            "label": "Timer",
+            "code": '{"pwm":26,"pulse":"900,450,500"}',
+        }
+        remote = {"id": "fan", "buttons": [{"key_name": "key9", "label": "Timer"}]}
+        ws = runtime.websocket
+        with (
+            patch.object(ws, "_entry_coordinator", return_value=c),
+            patch.object(ws, "_remote_choices", return_value=[remote]),
+        ):
+            for keys, expected in [
+                ([key], "verified"),
+                ([], "absent"),
+                ([key, key], "conflict"),
+                ([dict(key, pulse=None)], "conflict"),
+                ([dict(key, pwm=25)], "conflict"),
+                ([dict(key, pulse="901,450,500")], "conflict"),
+            ]:
+                raw["key_list"] = keys
+                await ws.ws_check_key(object(), conn, msg)
+                conn.send_error.assert_not_called()
+                result = conn.send_result.call_args.args[1]
+                self.assertEqual(result["state"], expected)
+                self.assertEqual(result["remote"], remote)
+                self.assertEqual("key_name" in result, expected == "verified")
+                self.assertNotIn("pulse", repr(result))
+            raw["device_id"] = "other"
+            await ws.ws_check_key(object(), conn, msg)
+            conn.send_error.assert_called_once()
+        c.api.async_get_raw_remote.assert_awaited_with("fan")
+        c.api.async_query_child.assert_not_awaited()
+
+    async def test_private_ready_follows_ack_and_is_suppressed_on_cancel_or_failure(self):
+        for outcome in ("capture", "cancel", "failure"):
+            c = self.coordinator()
+            waiting, release = asyncio.Event(), asyncio.Event()
+            ready = Mock()
+
+            async def query(method, waiting=waiting, release=release, outcome=outcome, ready=ready):
+                if method == "startIrReceiveMode":
+                    waiting.set()
+                    await release.wait()
+                    if outcome == "failure":
+                        raise HAError("Start failed")
+                if method == "getIrReceiveStatus":
+                    ready.assert_called_once()
+                    return {"recv_status": 0, "pwm": 26, "pulse": "900,450,500"}
+                return {}
+
+            c.api.async_query_hub = AsyncMock(side_effect=query)
+            task = asyncio.create_task(
+                c.manager.async_capture_signal(None, 5, session="one", on_ready=ready)
+            )
+            await asyncio.wait_for(waiting.wait(), 1)
+            ready.assert_not_called()
+            if outcome == "cancel":
+                self.assertTrue(await c.manager.async_stop_learning(session="one"))
+            release.set()
+            if outcome == "capture":
+                self.assertTrue((await task)["verified"])
+                self.assertTrue(0 < ready.call_args.args[0] <= 5)
+            else:
+                with self.assertRaises(HAError):
+                    await task
+                ready.assert_not_called()
+
     async def test_session_isolation_and_stop_cleanup(self):
         c = self.coordinator()
         started = asyncio.Event()
@@ -1066,6 +1174,23 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(runtime.shared_api.discover_shared_hubs(hass)), 1)
         hub.model = "P100"
         self.assertFalse(runtime.shared_api.discover_shared_hubs(hass))
+
+    async def test_off_preserves_sentinel_and_recalls_temperature_when_cooling(self):
+        for mode in (2, 3, 4):
+            c = self.coordinator()
+            d = {
+                "device_id": "ac",
+                "name": "AC",
+                "ac_state": {"P": 0, "M": mode, "T": -1, "S": 1, "D": 0},
+            }
+            c.data = {"ac": d}
+            entity = runtime.climate.TapoIrAcClimate(c, d)
+            await entity.async_set_temperature(temperature=24)
+            c.api.async_control_ac.assert_not_awaited()
+            await entity.async_turn_on()
+            self.assertEqual(c.api.async_control_ac.await_args.kwargs["current_state"]["T"], -1)
+            await entity.async_set_hvac_mode(Modes.COOL)
+            self.assertEqual(entity._state["T"], 24)
 
     async def test_mode_power_temperature_and_swing_buttons(self):
         for mapping in ["legacy", "vane"]:

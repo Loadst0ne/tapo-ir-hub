@@ -68,9 +68,11 @@ Repeat the setup flow for each IR hub.
 1. As an administrator, open **Settings → Devices & services → Tapo IR Hub** and choose the physical hub. If two devices have the same name, use the one with **Rescan devices**.
 2. Select **Visit** to open **Add Connected Device**. The page uses this hub only.
 3. Choose **New device** and enter a name (optional with FlipIR Auto-ID), or **Existing device** and select a remote on this hub. Choose a device icon if you like.
-4. Continue to **Buttons**. Name the button and optionally choose its own icon. Select **Learn IR code** and press the physical button once. Listening stops after one capture or 30 seconds. **Stop learning** cancels it.
+4. Continue to **Buttons**. Name the button and optionally choose its own icon. Select **Learn IR code**. Wait for **Press the remote button now** before pressing the physical button once. Listening stops after one capture or 30 seconds. **Stop learning** cancels it.
 5. Use **Add another button** to repeat. You can edit earlier drafts or discard an extra draft. Keep the tab open until you save.
-6. Choose **Save device** or **Save buttons**. The wizard checks the hub's response and tells you if the firmware withheld the pulse data. On existing devices, buttons save separately. Check the confirmed count and rescan before repeating an interrupted save. **Retry icons** only retries Home Assistant metadata.
+6. Choose **Save device** or **Save buttons**. The wizard checks the hub's response and tells you if the firmware withheld the pulse data. **Retry icons** only retries Home Assistant metadata.
+
+On an existing device, buttons save one at a time. If saving stops, keep the tab open and choose **Check hub**. The wizard checks the interrupted button against the hub and retains unsent drafts and their icons. A matching name and waveform confirm a lost reply. If a name conflicts or the hub hides the waveform, review the draft before you save. Closing the tab discards unsaved drafts.
 
 Both icon fields open a scrollable grid. Search by name, keyword or prefix. The picker uses this server's Material Design index and loaded custom packs providing `getIconList()`. Open your dashboard first if it loads a custom pack only on demand. Choose **Use automatic icon** to remove an override.
 
@@ -173,6 +175,8 @@ The optional `default_hub` accepts a hub entry ID, hub ID, or hub name;
 `default_remote` accepts a remote device ID or name. The learning timeout is
 limited to 5-120 seconds.
 
+When creating a remote in the control panel, refreshing the list keeps the original target. If that hub disappears, learning and saving are disabled until it returns or you choose another hub.
+
 ### Manage an existing remote
 
 1. Select a remote.
@@ -220,12 +224,11 @@ An unidentified remote is never adopted or deleted based on timing alone.
 
 ### Learn an IR code
 
-The brain button places the hub in receive mode for the configured timeout
-(30 seconds by default). A captured
-signal fills the editor and updates the visualization, but it is not stored
-until **Save** is selected. Receive mode is stopped after capture, timeout,
-error, or a manual stop. Stop applies to the selected hub; the editor remains
-locked until cleanup finishes. A failed stop is reported explicitly.
+Select the brain button and wait for **Press the physical remote now**.
+The default timeout is 30 seconds. A capture fills the editor and updates the
+visualization. Choose **Save** to store the signal. Capture, timeout, error or
+manual cancellation ends receive mode. **Stop** applies to the selected session
+on this hub. The editor stays locked until cleanup finishes and reports a failed stop.
 
 The optional trim control removes explicit leading and trailing zero tokens
 from numeric pulse sequences. It does not modify opaque encodings.

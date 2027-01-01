@@ -1,4 +1,4 @@
-# Tapo IR Hub 2.3.0 compatibility review
+# Tapo IR Hub 2.3.1 compatibility review
 
 Reviewed 2026-12-30 against upstream 2.1.0, the bundled icon commit 494a711 and local 2.2.1. Five forks expose ten branches. Version 2.3.0 combines their compatible changes in one installable component. It keeps the existing config-entry version, protocol-based entity identities, direct and shared connection modes, and both dashboard cards.
 
@@ -81,6 +81,8 @@ The wizard and companion share one matcher and result view. A tie offers only un
 
 ### Paired release checks
 
+In 2.3.1, a new capture during **Save names** pauses further writes. The Tapo companion reads the original group again to verify the last request and reports the count with its original hub and remote. Review the new capture before saving any remaining names. The Tapo wizard and control card use a separate readiness notification scoped to the requesting connection and learning session. Private captures stay out of Sniffer.
+
 Qualify a shared feature only after both integrations perform the intended action and the receiving side confirms the outcome. The ordinary CI browser fixtures exercise layout and failure handling. Release checks also require the unmodified HAIR build and an isolated Home Assistant environment. Keep the generated test log outside the package.
 
 1. In a development environment with Home Assistant 2026.12.4 or 2027.1.0b0 and HAIR 1.8.1 dependencies, run the backend test. It uses a temporary configuration, two fake H110s and synthetic IR frames. No server restart or installed-component changes are needed.
@@ -107,7 +109,7 @@ Qualify a shared feature only after both integrations perform the intended actio
 - An isolated Home Assistant instance built the pinned index and read 75 saved buttons across four remotes on a shared H110. Matching after disconnecting the hub produced a single partial leader, full and partial ties, and a missing profile. No writes or transmissions were needed. The full-index browser fixture narrowed 11 → 6 → 2 → 1 over four synthetic captures.
 - The live production wizard and persistent hardware writes remain untested. On a test device, learn a harmless button, save once, verify the retained name and waveform status, then check the child and existing remotes after a rescan. The physical remote itself can operate appliances during capture.
 - Validate AC behavior separately on compatible equipment. An H110 with only a TV and set-top box cannot prove AC behavior. [Issue 4](https://github.com/Loadst0ne/tapo-ir-hub/issues/4) concerns stored AC preset transmission. No fork establishes a hardware fix for that issue. A hub acknowledgement cannot confirm an appliance response.
-- The paired tests used HAIR 1.8.1 with Home Assistant 2026.12.4 for RC7 and 2027.1.0b0 for 2.3.0. Earlier supported Home Assistant versions and physical Mitsubishi MAX behavior remain unverified.
+- The paired tests used unmodified HAIR 1.8.1 with Home Assistant 2026.12.4 for RC7 and 2027.1.0b0 for 2.3.0 and 2.3.1. Version 2.3.1 also checks all 33 supported integer carrier periods through HAIR's Wig parser and Pronto decoder, private readiness, and interrupted name updates. Earlier supported Home Assistant versions and physical Mitsubishi MAX behavior remain unverified.
 
 ## Rollback
 

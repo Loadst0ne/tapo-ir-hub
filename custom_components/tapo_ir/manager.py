@@ -9,7 +9,7 @@ import hashlib
 import json
 import secrets
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from typing import Any, Protocol
 
@@ -247,6 +247,30 @@ class IRTransactionManager:
             if raw.get("device_id") != device_id:
                 raise HomeAssistantError("IR remote identity changed")
             return raw
+
+    async def async_check_key(self, device_id: str, label: str, code_text: str) -> dict:
+        """Reconcile a possibly committed addition without issuing another write."""
+        code = parse_code_text(code_text)
+        raw = await self.async_read_keys(device_id)
+        matches = [
+            key
+            for key in raw["key_list"]
+            if clean_text(_decode_b64(key.get("display_name")) or key.get("name")).casefold()
+            == clean_text(label).casefold()
+        ]
+        if not matches:
+            return {"state": "absent"}
+        if len(matches) == 1:
+            key = matches[0]
+            if (
+                key.get("name")
+                and _decode_b64(key.get("display_name")) == clean_text(label)
+                and key.get("pwm") == code["pwm"]
+                and key.get("pulse") == code["pulse"]
+            ):
+                return {"state": "verified", "key_name": key["name"]}
+        # No guess when the firmware hides pulses or another edit conflicts.
+        return {"state": "conflict"}
 
     async def async_configuration(self) -> list[dict[str, Any]]:
         """Return card-safe remotes with exact editable code strings."""
@@ -493,6 +517,7 @@ class IRTransactionManager:
         *,
         session: str | None = None,
         window: CaptureWindow | None = None,
+        on_ready: Callable[[float], None] | None = None,
     ) -> dict[str, Any]:
         """Capture one signal without saving or transmitting it."""
         if not 5 <= timeout <= 120:
@@ -519,6 +544,10 @@ class IRTransactionManager:
                         # HAIR subscribes after switch.turn_on returns. Its multi-press
                         # flow also treats a re-arm within 0.5 s as a failed window.
                         delay = 0.6
+                    elif (
+                        on_ready is not None and not stop_event.is_set() and loop.time() < deadline
+                    ):
+                        on_ready(deadline - loop.time())
                     while True:
                         if delay:
                             try:
@@ -554,9 +583,7 @@ class IRTransactionManager:
                             )
                         delay = 0.5
             except TimeoutError as err:
-                raise CaptureTimeout(
-                    f"No IR signal was received within {timeout} seconds"
-                ) from err
+                raise CaptureTimeout(f"No IR signal was received within {timeout} seconds") from err
             finally:
                 try:
                     async with asyncio.timeout(10):

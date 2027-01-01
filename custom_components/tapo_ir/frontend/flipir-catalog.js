@@ -1,5 +1,5 @@
 // Only use the ordinary Sniffer actions. Never touch promoted devices or commands.
-import { uniqueNames, validName } from "./flipir-ui.js?v=2.3.0";
+import { uniqueNames, validName } from "./flipir-ui.js?v=2.3.1";
 
 const stale = "The Sniffer remote changed. Review the latest capture again.";
 const isIR = (row) => row?.source === "sniffed" && (row.medium ?? "ir") === "ir";
@@ -43,29 +43,39 @@ export function planNames({ remote, rows }, view) {
   return changes;
 }
 
-export async function applyNames(send, data, view, selected, current) {
+export async function applyNames(send, data, view, selected, current, interrupted) {
   let done = 0;
-  const assertCurrent = () => { if (!current()) throw Error(stale); };
+  const beforeWrite = () => {
+    if (!current()) throw Error(stale);
+    if (interrupted()) throw Error("New capture. Review the remaining names.");
+  };
   try {
     for (const [i, change] of selected.entries()) {
-      assertCurrent();
+      beforeWrite();
       const fresh = await readCatalog(send, data);
-      assertCurrent();
+      beforeWrite();
       const plan = planNames(fresh, view);
       // Check the whole remaining selection before starting or continuing a batch.
       if (selected.slice(i).some((c) => !plan.some((p) =>
         p.key === c.key && p.old === c.old && p.value === c.value)))
         throw Error(stale);
       const { device_id } = data.catalog;
-      const response = await send(change.id
-        ? { type: "hair/unknown/signal/set-alias", device_id, signal_id: change.id, alias: change.value }
-        : { type: "hair/unknown/rename", device_id, label: change.value });
-      if ((change.id ? response?.alias : response?.label) !== change.value)
-        throw Error("HAIR did not confirm the name.");
-      assertCurrent();
+      let response;
+      try {
+        response = await send(change.id
+          ? { type: "hair/unknown/signal/set-alias", device_id, signal_id: change.id, alias: change.value }
+          : { type: "hair/unknown/rename", device_id, label: change.value });
+      } catch (err) {
+        if (!interrupted()) throw err;
+      }
+      // A new capture stops further writes. Still reconcile the in-flight
+      // request against the original group while this visit is active.
+      if (!current()) throw Error(stale);
       const { remote, rows } = await readCatalog(send, data);
       done = selected.slice(0, i + 1).filter((c) =>
         (c.id ? rows[c.index]?.alias : remote.label) === c.value).length;
+      if ((change.id ? response?.alias : response?.label) !== change.value)
+        throw Error("HAIR did not confirm the name.");
       if (done !== i + 1)
         throw Error("The saved name could not be verified.");
     }

@@ -63,12 +63,32 @@ async def run(tmp):
         signal_monitor,
         signal_store,
         storage,
+        wig_format,
     )
     from hair import websocket_api as hws
+    from hair.ir_command import ProntoCommand
 
-    from custom_components.tapo_ir import button, coordinator, irdb, websocket
+    from custom_components.tapo_ir import (
+        button,
+        coordinator,
+        irdb,
+        waveforms,
+        websocket,
+    )
 
     assert Path(coordinator.__file__).resolve().is_relative_to(tmp)
+    for pwm in range(17, 50):
+        exported = waveforms.wig_export(
+            {"name": "Demo", "keys": [{"name": "a", "label": "Speed"}]},
+            {"key_list": [{"name": "a", "pwm": pwm, "pulse": "9000,4500,560,560,560"}]},
+        )
+        assert not exported["skipped"]
+        imported = wig_format.parse_wig(json.dumps(exported["wig"]))
+        assert imported.wig and len(imported.wig.signals) == 1, pwm
+        command = ProntoCommand(imported.wig.signals[0].pronto)
+        payload = waveforms.encode_signal(command.modulation, command.get_raw_timings())
+        assert payload["data"]["pwm"] == pwm
+    print("All 33 Tapo periods survived HAIR Pronto decoding and emitter encoding")
     hass = HomeAssistant(tmp)
     assert hass.config.config_dir == tmp
     hass.config.skip_pip = True
@@ -325,6 +345,29 @@ async def run(tmp):
     assert methods[0].count("stopIrReceiveMode") == 9 and not methods[1]
     print("Sniffer repeat identified the latest button without adding evidence")
     replay = await check_interoperability(hass, companion, conn, events[-1], rx.entity_id)
+    # A private Tapo cue must reach only its owner, without adding HAIR evidence.
+    wizard = Mock()
+    wizard.subscriptions = {}
+    for client, mid, session in ((wizard, 50, "one"), (wizard, 51, "two"), (conn, 52, "one")):
+        inspect.unwrap(websocket.ws_learn_ready)(hass, client, {"id": mid, "session": session})
+    conn.send_event.reset_mock()
+    responses[0].append(sample(0xED12F708))
+    await inspect.unwrap(websocket.ws_learn)(
+        hass,
+        wizard,
+        {"id": 53, "entry_id": hubs[0].config_entry.entry_id, "session": "one", "timeout": 5},
+    )
+    await hass.async_block_till_done()
+    wizard.send_error.assert_not_called()
+    wizard.send_event.assert_called_once()
+    cue_id, cue = wizard.send_event.call_args.args
+    assert cue_id == 50 and cue["session"] == "one" and 0 < cue["remaining"] <= 5
+    assert wizard.send_result.call_args.args[1]["verified"]
+    conn.send_event.assert_not_called()
+    assert len(events) == 5
+    for client, mid in ((wizard, 50), (wizard, 51), (conn, 52)):
+        client.subscriptions.pop(mid)()
+    print("Private ready cue reached only the matching session. HAIR stayed idle.")
     await check_playback(hass, conn, replay, reg, hubs, tmp)
     assert not methods[1]
     companion.subscriptions.pop(25)()

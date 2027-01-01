@@ -284,27 +284,34 @@ def identify(path: Path, captures: list[dict]) -> dict:
     """Rank file groups by independent evidence. Never count a held key twice."""
     if len(captures) > MAX_OBSERVATIONS:
         raise ValueError("Too many captures")
-    unique = []
-    indices = []
-    for row in captures:
-        sig = _capture(row)
-        if not sig:
-            indices.append(None)
-            continue
-        index = next((i for i, prior in enumerate(unique) if equivalent(sig, prior)), len(unique))
-        if index == len(unique):
-            unique.append(sig)
-        indices.append(index)
+    observed = [_capture(row) for row in captures]
+    # Timing tolerance is not transitive. Group in a stable order, requiring
+    # every member to agree, then restore the caller's row order for labels.
+    groups: list[list[Fingerprint]] = []
+    positions = {}
+    for sig in sorted({s for s in observed if s}, key=lambda s: (s.key, s.shape or b"")):
+        for i, group in enumerate(groups):
+            if all(equivalent(sig, prior) for prior in group):
+                positions[sig] = i
+                group.append(sig)
+                break
+        else:
+            positions[sig] = len(groups)
+            groups.append([sig])
+    indices = [positions.get(sig) for sig in observed]
     hits = defaultdict(dict)
     raw_hits = defaultdict(dict)
     recognized = 0
     with closing(_open(path)) as db:
-        for i, sig in enumerate(unique):
+        for i, group in enumerate(groups):
             found = False
             for pid, label, shape in db.execute(
-                "SELECT profile,label,shape FROM button WHERE code=?", (sig.key,)
+                "SELECT profile,label,shape FROM button WHERE code=?", (group[0].key,)
             ):
-                if equivalent(sig, Fingerprint(sig.key, shape)):
+                # A repeat can sit on the other side of the match threshold.
+                # Pool all plausible traces and labels, awarding at most one hit.
+                target = Fingerprint(group[0].key, shape)
+                if any(equivalent(sig, target) for sig in group):
                     if shape is not None:
                         labels = raw_hits[pid].setdefault(i, {}).setdefault(shape, set())
                     else:
@@ -339,16 +346,16 @@ def identify(path: Path, captures: list[dict]) -> dict:
             ]
             candidates.append(record)
         suggestion = (
-            _next_button(db, leaders, {s.key for s in unique}) if best == recognized else None
+            _next_button(db, leaders, {g[0].key for g in groups}) if best == recognized else None
         )
     return {
         "candidates": candidates,
         "leaders": len(leaders),
         "matched": best,
         "recognized": recognized,
-        "distinct": len(unique),
-        "duplicates": len(captures) - indices.count(None) - len(unique),
+        "distinct": len(groups),
+        "duplicates": len(captures) - indices.count(None) - len(groups),
         "ignored": indices.count(None),
-        "raw": sum(s.shape is not None for s in unique),
+        "raw": sum(g[0].shape is not None for g in groups),
         "suggestion": suggestion,
     }

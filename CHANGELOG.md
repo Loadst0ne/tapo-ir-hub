@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.3.1 - 2027-01-01
+
+- **Add Connected Device** keeps unsent recordings and their icons after an interrupted save. **Check hub** reads back the uncertain button before offering a retry.
+- **Tapo IR Control Panel** keeps a draft on its original hub through a refresh. If that hub disappears, reconnect it or explicitly choose a replacement.
+- **FlipIR Auto-ID** compares all near-duplicate raw samples in a stable order. Reversing the same captures preserves the match.
+- **FlipIR in HAIR** checks the original Sniffer group if another capture interrupts naming. It reports how many names were verified before you review the next capture.
+- The setup wizard and control card wait for the H110 to acknowledge learning before prompting you to press a button.
+- Auto, Dry and Fan Only keep their no-temperature value through power-off. A target entered while off is recalled in Cool or Heat.
+- Wig export uses a supported Pronto carrier at the 17 µs boundary. Native playback rejects frequencies that round to an unsupported Tapo period.
+
 ## 2.3.0 - 2027-01-01
 
 ### Connected devices and FlipIR Auto-ID

@@ -1,6 +1,6 @@
 // A Tapo-owned row in Home Assistant's standard app bar. No floating window.
-import { analyze, copyButton, escape as esc, icon, iconButton, renderMatch, resultStyles } from "./flipir-ui.js?v=2.3.0";
-import { applyNames, compareSaved, planNames, readCatalog } from "./flipir-catalog.js?v=2.3.0";
+import { analyze, copyButton, escape as esc, icon, iconButton, renderMatch, resultStyles } from "./flipir-ui.js?v=2.3.1";
+import { applyNames, compareSaved, planNames, readCatalog } from "./flipir-catalog.js?v=2.3.1";
 
 const tag = "tapo-flipir-hair";
 const onPanel = () => /^\/hair(?:\/|$)/.test(location.pathname);
@@ -124,6 +124,10 @@ class FlipIR extends HTMLElement {
   }
   el(id) { return this.shadowRoot.getElementById(id); }
   update(message) {
+    if (this.savingNames) {
+      this.nextCapture = message;
+      return;
+    }
     this.last = this.data = message;
     this.review = null;
     this.notice = this.error = this.selected = "";
@@ -189,18 +193,33 @@ class FlipIR extends HTMLElement {
         this.data = next;
         this.selected = "";
       } else if (id === "review") {
-        const remote = await readCatalog(send, data);
+        const catalog = await readCatalog(send, data);
         if (!current()) return;
-        const plan = planNames(remote, this.view);
+        const plan = planNames(catalog, this.view);
         if (plan.length) {
           this.review = plan;
+          this.reviewLabel = catalog.remote.label || "Unnamed remote";
           focus = "choice0";
         } else this.notice = "No unnamed buttons or default remote name to update.";
       } else if (id === "apply" && this.review) {
         const changes = this.review.filter((c) => c.checked);
         if (!changes.length) return;
-        const { done, error } = await applyNames(send, data, this.view, changes, current);
+        this.savingNames = true;
+        const { done, error } = await applyNames(
+          send, data, this.view, changes, current, () => !!this.nextCapture,
+        );
+        this.savingNames = false;
         if (!current()) return;
+        if (this.nextCapture) {
+          const next = this.nextCapture;
+          this.nextCapture = null;
+          this.update(next);
+          this.notice = `${done}/${changes.length} verified in HAIR · ${data.hub} · ${this.reviewLabel}.`;
+          this.error = error || "";
+          this.render();
+          this.el("status")?.scrollIntoView({ block:"nearest" });
+          return;
+        }
         this.review = null;
         this.notice = `${done}/${changes.length} verified in HAIR.`;
         if (error) this.error = error;

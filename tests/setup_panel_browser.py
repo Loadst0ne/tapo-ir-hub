@@ -29,7 +29,15 @@ with sync_playwright() as pw:
           };
           window.calls=[];window.mode="paused";
           window.panel=document.querySelector("tapo-ir-setup");
-          panel.hass={connection:{sendMessagePromise:async msg=>{
+          panel.hass={connection:{
+          subscribeMessage:async(cb,msg)=>{
+            if(msg.type!=="tapo_ir/learn/ready")throw Error("Unexpected subscription");
+            window.armed=()=>cb({session:msg.session,remaining:28.6});
+            window.stale=()=>cb({session:"other",remaining:28});
+            window.subscribed=true;
+            return ()=>{window.subscribed=false};
+          },
+          sendMessagePromise:async msg=>{
             calls.push(msg);
             if(msg.type==="hair/wigs/upload"){
               if(JSON.parse(msg.text).signals[0].alias!=="Menu")throw Error("Wrong button");
@@ -47,9 +55,17 @@ with sync_playwright() as pw:
             if(msg.type==="tapo_ir/learn/stop"){cancelCapture(Error("IR learning was stopped"));return {stopped:1}}
             if(msg.type==="tapo_ir/remote/create")return {verified:true,remote_device_id:"new",
               keys:msg.keys.map((k,i)=>({key_name:"canonical-"+i,verified:true,waveform_verified:i===0}))};
+            if(msg.type==="tapo_ir/key/check"){
+              if(mode==="unavailable")throw Error("Hub busy");
+              const remote=structuredClone(panel.device);
+              const state=mode==="lost"?"verified":"absent";
+              if(state==="verified")remote.buttons.push({key_name:"recovered",label:msg.label});
+              return {remote,state,key_name:state==="verified"?"recovered":null};
+            }
             if(msg.type==="tapo_ir/key/save") {
-              if(msg.label==="Failure")throw Error("Readback error");
-              return {verified:true,remote_device_id:msg.remote_device_id,key_name:"new-key"};
+              if(msg.label==="Failure" && mode!=="retry" || msg.label==="Lost")throw Error("Readback error");
+              return {verified:true,remote_device_id:msg.remote_device_id,
+                      key_name:msg.label==="Light"?"new-key":"saved-"+msg.label};
             }
             if(msg.type==="tapo_ir/wig"){
               if(msg.remote_device_id!=="box")throw Error("Wrong hub selection");
@@ -114,7 +130,14 @@ with sync_playwright() as pw:
         pick("buttonIcon", "mdi:fan")
         page.evaluate('mode="stop"')
         click("learn")
+        assert "Starting" in status() and "Press" not in status()
+        page.evaluate("stale()")
+        assert "Press" not in status()
+        page.evaluate("armed()")
+        assert "Press" in status() and "29 seconds" in status()
         click("stop")
+        page.evaluate("armed()")
+        assert not page.evaluate("subscribed")
         assert "stopped" in status()
         page.evaluate('mode="timeout"')
         click("learn")
@@ -194,11 +217,52 @@ with sync_playwright() as pw:
         click("add")
         page.fill("#label", "Failure")
         click("learn")
+        click("add")
+        page.fill("#label", "Turbo")
+        pick("buttonIcon", "mdi:fan")
+        click("learn")
         click("save")
-        assert "1 of 2 confirmed" in status()
+        assert "1 of 3 confirmed" in status()
         assert page.evaluate("calls.at(-1).changes") == [
             {"key_name": "new-key", "icon": "mdi:timer"}
         ]
+        pending = page.evaluate("panel.rows.map(r=>[r.label,r.code,r.icon])")
+        assert [r[0] for r in pending] == ["Failure", "Turbo"]
+        assert pending[1][1:] == ['{"pwm":26,"pulse":"1,2"}', "mdi:fan"]
+        page.evaluate('mode="unavailable"')
+        click("reload")
+        assert "Drafts kept" in status()
+        page.evaluate('mode="retry"')
+        click("reload")
+        assert page.evaluate("panel.rows.map(r=>[r.label,r.code,r.icon])") == pending
+        assert (
+            page.evaluate("calls.filter(m=>m.type.endsWith('key/save')).at(-1).label") == "Failure"
+        )
+        click("save")
+        assert "Verified" in status()
+        assert page.evaluate("calls.at(-1).changes") == [
+            {"key_name": "saved-Turbo", "icon": "mdi:fan"}
+        ]
+        assert page.evaluate(
+            "calls.filter(m=>m.type.endsWith('key/save')).slice(-4).map(m=>m.label)"
+        ) == ["Light", "Failure", "Failure", "Turbo"]
+        # Even a lost response to the only key must not cause a duplicate write.
+        click("another")
+        page.fill("#label", "Lost")
+        pick("buttonIcon", "mdi:timer")
+        click("learn")
+        click("save")
+        assert "0 of 1 confirmed" in status()
+        page.evaluate('mode="lost"')
+        click("reload")
+        assert "Verified" in status()
+        assert page.evaluate("calls.at(-1).changes") == [
+            {"key_name": "recovered", "icon": "mdi:timer"}
+        ]
+        assert (
+            page.evaluate("calls.filter(m=>m.type.endsWith('key/save')&&m.label==='Lost').length")
+            == 1
+        )
         click("reload")
         click("existing")
         click("next")
@@ -213,4 +277,51 @@ with sync_playwright() as pw:
 
     for width, height in SIZES:
         exercise(width, height)
+
+    # The dashboard control card is separate from the setup wizard.
+    page = browser.new_page()
+    page.set_default_timeout(3000)
+    page.set_content("<tapo-ir-control-card></tapo-ir-control-card>")
+    page.add_script_tag(path=str(module.with_name("tapo-ir-control-card.js")))
+    page.evaluate("""()=>{
+      const card=window.card=document.querySelector("tapo-ir-control-card");
+      window.log=[]; window.offline=false;
+      card.setConfig({default_hub:"a"});
+      card.hass={connection:{
+        subscribeMessage:async (cb,msg)=>{
+          window.notifyReady=()=>cb({session:msg.session,remaining:27});
+          window.activeSession=msg.session;
+          return ()=>{window.activeSession=null};
+        },
+        sendMessagePromise:async m=>{
+          const hubs=[{entry_id:"a",name:"A",remotes:[]},{entry_id:"b",name:"B",remotes:[]}];
+          if(m.type==="tapo_ir/remotes/list")return {hubs:offline?hubs.slice(1):hubs,errors:[]};
+          log.push([m.type,m.entry_id]);
+          if(m.type==="tapo_ir/learn" && m.session===activeSession)
+            return new Promise(resolve=>{ window.capture=()=>resolve({verified:true,
+              code:'{"pwm":26,"pulse":"9000,4500,560"}'}) });
+          throw Error("Unexpected request");
+        }
+      }};
+    }""")
+    page.fill("[data-field=new-remote-name]", "Fan")
+    page.fill("[data-row-field=label]", "Speed")
+    page.locator("[data-action=learn]").first.click()
+    assert "Starting" in page.locator(".notice").inner_text()
+    page.evaluate("notifyReady()")
+    assert "Press the physical remote now" in page.locator(".notice").inner_text()
+    page.evaluate("capture()")
+    page.wait_for_function("!!card._draftRows[0].code && !activeSession")
+    page.evaluate("offline=true")
+    page.locator("[data-action=reload]").click()
+    assert page.locator("[data-action=save-row]").is_disabled()
+    assert page.locator("[data-action=learn]").first.is_disabled()
+    assert page.locator("[data-row-field=label]").input_value() == "Speed"
+    assert page.locator("[data-row-field=code]").input_value()
+    assert page.evaluate("log") == [["tapo_ir/learn", "a"]]
+    page.evaluate("offline=false")
+    page.locator("[data-action=reload]").click()
+    assert page.locator("[data-field=hub]").input_value() == "a"
+    assert page.locator("[data-action=save-row]").is_enabled()
+    print("Control card waited for readiness and retained the original hub")
     browser.close()

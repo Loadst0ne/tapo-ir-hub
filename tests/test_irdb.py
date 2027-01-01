@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 from importlib import import_module
-from itertools import groupby
+from itertools import groupby, permutations
 from pathlib import Path
 from types import ModuleType
 from unittest.mock import patch
@@ -131,6 +131,27 @@ class Profiles(unittest.TestCase):
         self.assertIsNone(r["suggestion"])
         with self.assertRaises(ValueError):
             db.identify(self.index, [capture(nec(1))] * 129)
+
+    def test_raw_boundary_repeat_keeps_match_and_label_in_both_orders(self):
+        tail = [3300, 600, 1200, 600, 500, 600, 300, 600, 800, 600]
+        a, b = [capture([mark, *tail]) for mark in (3077, 3076)]
+        for rows in ([a, b], [b, a]):
+            r = db.identify(self.index, rows)
+            self.assertEqual((r["distinct"], r["matched"], r["duplicates"]), (1, 1, 1))
+            self.assertEqual(r["candidates"][0]["labels"], ["Fan", "Fan"])
+
+    def test_nontransitive_raw_jitter_is_stable_and_preserves_row_order(self):
+        tail = [3300, 600, 1200, 600, 500, 600, 300, 600, 800, 600]
+        rows = [capture([mark, *tail]) for mark in (3000, 3300, 4000)]
+        baseline = None
+        for order in permutations(range(3)):
+            result = db.identify(self.index, [rows[i] for i in order])
+            self.assertEqual((result["distinct"], result["matched"]), (2, 1))
+            for candidate in result["candidates"]:
+                for field in ("hits", "labels"):
+                    candidate[field] = [candidate[field][order.index(i)] for i in range(3)]
+            baseline = baseline or result
+            self.assertEqual(result, baseline)
 
     def test_one_raw_record_cannot_count_twice(self):
         v = [4000, 3300, 600, 1200, 600, 500, 600, 300, 600, 800, 600]

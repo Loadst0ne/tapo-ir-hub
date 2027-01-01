@@ -1,4 +1,4 @@
-const CARD_VERSION = "2.3.0";
+const CARD_VERSION = "2.3.1";
 const NEW_REMOTE = "__new_remote__";
 const NEW_BUTTON = "__new_button__";
 const CARD_DEFAULTS = Object.freeze({
@@ -196,8 +196,13 @@ class TapoIrControlCard extends HTMLElement {
         this._selectedRemote = remotes[0]?.remote.device_id || NEW_REMOTE;
         this._resetSelectionEdits();
       }
-      if (!this._hubs.some((hub) => hub.entry_id === this._selectedHub)) {
+      // Never move a draft to another hub on refresh.
+      if (!this._selectedHub && !this._config.default_hub) {
         this._selectedHub = this._hubs[0]?.entry_id || "";
+      } else if (!this._selectedHub && this._config.default_hub) {
+        this._selectedHub = this._hubs.find((hub) =>
+          [hub.entry_id, hub.hub_id, hub.name].includes(this._config.default_hub)
+        )?.entry_id || "";
       }
       if (this._selectedButton !== NEW_BUTTON && !this._button()) {
         this._selectedButton = NEW_BUTTON;
@@ -222,13 +227,13 @@ class TapoIrControlCard extends HTMLElement {
     const preferredHub = this._hubs.find((hub) =>
       [hub.entry_id, hub.hub_id, hub.name].includes(this._config.default_hub)
     );
-    this._selectedHub = (preferredHub || this._hubs[0]).entry_id;
+    this._selectedHub = preferredHub?.entry_id || (this._config.default_hub ? "" : this._hubs[0].entry_id);
 
     const preferredRemote = this._remotes().find(({ hub, remote }) => {
       const remoteMatches = [remote.device_id, remote.name].includes(
         this._config.default_remote
       );
-      return remoteMatches && (!preferredHub || hub.entry_id === preferredHub.entry_id);
+      return remoteMatches && (!this._config.default_hub || hub.entry_id === preferredHub?.entry_id);
     });
     this._selectedRemote = preferredRemote
       ? preferredRemote.remote.device_id
@@ -273,7 +278,8 @@ class TapoIrControlCard extends HTMLElement {
     if (this._selectedRemote !== NEW_REMOTE) {
       return { remote_device_id: this._selectedRemote };
     }
-    return this._selectedHub ? { entry_id: this._selectedHub } : null;
+    return this._hubs.some((hub) => hub.entry_id === this._selectedHub)
+      ? { entry_id: this._selectedHub } : null;
   }
 
   _render() {
@@ -351,6 +357,7 @@ class TapoIrControlCard extends HTMLElement {
   }
 
   _renderNewRemote() {
+    const missing = !this._learningAnchor();
     const hubs = this._hubs
       .map(
         (hub) =>
@@ -363,7 +370,9 @@ class TapoIrControlCard extends HTMLElement {
       <section class="remote-editor">
         <div class="field-grid">
           <label>Target hub
-            <select data-field="hub" ${this._learningRow ? "disabled" : ""}>${hubs}</select>
+            <select data-field="hub" ${this._learningRow ? "disabled" : ""}>
+              ${missing ? '<option value="" disabled selected>Hub unavailable</option>' : ""}${hubs}
+            </select>
           </label>
           <label>New remote name
             <input data-field="new-remote-name" maxlength="64" value="${escapeHtml(
@@ -371,7 +380,8 @@ class TapoIrControlCard extends HTMLElement {
             )}" placeholder="Living Room TV">
           </label>
         </div>
-        <div class="hint">The remote is created only when its first valid button is saved.</div>
+        <div class="hint">${missing ? "Reconnect the original hub or choose a different target to continue."
+          : "The remote is created only when its first valid button is saved."}</div>
         ${this._draftRows.map((row) => this._renderRow(row, true)).join("")}
       </section>
     `;
@@ -460,7 +470,8 @@ class TapoIrControlCard extends HTMLElement {
           )}</textarea>
         </label>
         <div class="row-actions">
-          <button class="icon primary" data-action="save-row" title="Save code" aria-label="Save code">
+          <button class="icon primary" data-action="save-row" title="Save code" aria-label="Save code"
+            ${creatingRemote && !this._learningAnchor() ? "disabled" : ""}>
             <ha-icon icon="mdi:content-save"></ha-icon>
           </button>
           <button class="icon" data-action="add-row" title="Add another button" aria-label="Add another button">
@@ -550,6 +561,7 @@ class TapoIrControlCard extends HTMLElement {
       this._render();
     } else if (field === "hub") {
       this._selectedHub = event.target.value;
+      this._render();
     }
   }
 
@@ -620,6 +632,7 @@ class TapoIrControlCard extends HTMLElement {
     try {
       let result;
       if (this._selectedRemote === NEW_REMOTE) {
+        if (!this._learningAnchor()) throw new Error("Choose an available target hub.");
         if (!this._newRemoteName.trim()) throw new Error("Enter a remote name");
         result = await this._call({
           type: "tapo_ir/remote/create",
@@ -772,14 +785,26 @@ class TapoIrControlCard extends HTMLElement {
     const row = this._rowState(rowElement);
     this._rememberRow(row);
     this._learningRow = row.id;
-    this._message = `Learning for up to ${this._config.learn_timeout} seconds. Press the physical remote now.`;
+    const session = this._learnSession = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+    this._stopping = false;
+    this._message = "Starting learning…";
     this._render();
+    let unsubscribe;
     try {
+      unsubscribe = await this._hass.connection.subscribeMessage?.((event) => {
+        if (session !== this._learnSession || this._stopping ||
+            event.session !== session || !(event.remaining > 0)) return;
+        this._message = `Press the physical remote now. Listening for up to ${Math.ceil(event.remaining)} seconds.`;
+        this._render();
+      }, { type: "tapo_ir/learn/ready", session });
+      if (this._stopping) throw Error("Learning stopped.");
       const result = await this._call({
         type: "tapo_ir/learn",
         ...anchor,
+        session,
         timeout: this._config.learn_timeout,
       });
+      if (this._stopping) throw Error("Learning stopped.");
       const current = row.id.startsWith("draft-")
         ? this._draftRows.find((item) => item.id === row.id) || row
         : this._rowEdits.get(row.id) || row;
@@ -790,13 +815,18 @@ class TapoIrControlCard extends HTMLElement {
       this._error = this._errorText(error);
     } finally {
       this._learningRow = null;
+      this._learnSession = null;
       this._render();
+      try { await unsubscribe?.(); } catch { /* Already disconnected. */ }
     }
   }
 
   async _stopLearning() {
+    this._stopping = true;
+    const session = this._learnSession;
     try {
-      await this._call({ type: "tapo_ir/learn/stop", ...this._learningAnchor() });
+      await this._call({ type: "tapo_ir/learn/stop", ...this._learningAnchor(), session });
+      if (session !== this._learnSession) return;
       this._message = "Stop requested; waiting for receive-mode cleanup.";
     } catch (error) {
       this._error = this._errorText(error);

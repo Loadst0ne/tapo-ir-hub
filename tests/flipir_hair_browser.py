@@ -317,6 +317,39 @@ def exercise(browser, args, width, height, index, replay=None):
         assert "changed" in card.locator("#status").inner_text()
         js("window.remote=original")
     assert js("writes.length") == 0
+    # Interrupt an actual alias request, both on this group and on another hub.
+    # The original catalog must be re-read before the next review is allowed.
+    for other in (False, True):
+        js("""() => {
+          window.original = structuredClone(remote);
+          window.normalSend = connection.sendMessagePromise;
+          connection.sendMessagePromise = async m => {
+            const result = await normalSend(m);
+            if (m.type === 'hair/unknown/signal/set-alias' && writes.length === 1)
+              await new Promise(resolve => {window.resumeWrite = resolve});
+            if (m.type === 'hair/unknown/device' && writes.length) window.checkedId = m.device_id;
+            return result;
+          };
+          window.checkedId = null; window.resumeWrite = null;
+        }""")
+        card.locator("#review").click()
+        card.locator("#apply").click()
+        page.wait_for_function("!!window.resumeWrite")
+        incoming = {**message, "presses": len(samples) + 1}
+        if other:
+            incoming.update(hub="Other hub", receiver="infrared.other", entry_id="other")
+            incoming["catalog"] = {**message["catalog"], "device_id": "other"}
+        send(incoming)
+        assert card.locator("#apply").is_disabled()
+        js("resumeWrite()")
+        text = card.locator("#status").inner_text()
+        assert f"1/{len(samples)} verified" in text and "Demo H110" in text
+        assert "New capture" in text and js("checkedId") == "remote"
+        assert js("writes.length") == 1
+        assert card.evaluate("el=>el.data.presses") == len(samples) + 1
+        check_layout()
+        js("connection.sendMessagePromise=normalSend;window.remote=original;writes.length=0")
+        send(message)
     # A changed alias between review and save cannot be overwritten.
     card.locator("#review").click()
     js("remote.signals.find(r=>r.id==='key0').alias='My own name'")

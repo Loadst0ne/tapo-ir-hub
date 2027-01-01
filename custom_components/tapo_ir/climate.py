@@ -290,7 +290,8 @@ class TapoIrAcClimate(
                     changes["temp"] = -1
             else:
                 raise HomeAssistantError(f"Unsupported AC mode: {hvac_mode}")
-        elif self.hvac_mode in _NON_TEMPERATURE_HVAC_MODES:
+        elif _TAPO_TO_HVAC.get(self._state.get("M")) in _NON_TEMPERATURE_HVAC_MODES:
+            # Off masks the last mode. Keep its -1 sentinel through the next power-on.
             self._last_temperature = float(rounded)
             self.async_write_ha_state()
             return
