@@ -1,5 +1,5 @@
 // Only use the ordinary Sniffer actions. Never touch promoted devices or commands.
-import { uniqueNames, validName } from "./flipir-ui.js?v=2.3.0rc7";
+import { uniqueNames, validName } from "./flipir-ui.js?v=2.3.0";
 
 const stale = "The Sniffer remote changed. Review the latest capture again.";
 const isIR = (row) => row?.source === "sniffed" && (row.medium ?? "ir") === "ir";

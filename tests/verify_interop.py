@@ -16,6 +16,7 @@ from playwright.sync_api import sync_playwright
 from test_irdb import db
 
 ROOT = Path(__file__).parents[1]
+REVIEWED_VERSIONS = {("2026.12.4", "1.8.1"), ("2027.1.0b0", "1.8.1")}
 
 
 def read_replay(path, frontend):
@@ -30,7 +31,7 @@ def read_replay(path, frontend):
     if len(samples) != 1 or [s for s in lines if s.strip()][-1] != "ALL PASSED":
         raise ValueError("One successful isolated backend run is required.")
     data = json.loads(samples[0])
-    if (data["core"], data["hair"]) != ("2026.12.4", "1.8.1"):
+    if (data["core"], data["hair"]) not in REVIEWED_VERSIONS:
         raise ValueError("Review compatibility before qualifying a new Core or HAIR version.")
     bundle = (frontend / "dist/ha-panel-ir-devices.js").read_bytes()
     if data["bundle"] != hashlib.sha256(bundle.replace(b"\r\n", b"\n")).hexdigest():

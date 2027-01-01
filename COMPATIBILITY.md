@@ -1,6 +1,6 @@
-# Tapo IR Hub 2.3.0rc7 compatibility review
+# Tapo IR Hub 2.3.0 compatibility review
 
-Reviewed 2026-12-30 against upstream 2.1.0, the bundled icon commit 494a711 and local 2.2.1. Five forks expose ten branches. This candidate combines their compatible changes in one installable component. It keeps the existing config-entry version, protocol-based entity identities, direct and shared connection modes, and both dashboard cards.
+Reviewed 2026-12-30 against upstream 2.1.0, the bundled icon commit 494a711 and local 2.2.1. Five forks expose ten branches. Version 2.3.0 combines their compatible changes in one installable component. It keeps the existing config-entry version, protocol-based entity identities, direct and shared connection modes, and both dashboard cards.
 
 ## Contributions and decisions
 
@@ -9,7 +9,7 @@ Reviewed 2026-12-30 against upstream 2.1.0, the bundled icon commit 494a711 and 
 | [WhiteEyeYan](https://github.com/WhiteEyeYan/tapo-ir-hub/commit/290275b) | AC profile detection, compact status, five operating modes and complete IR state | Retain Auto 0 and Fixed 1 by default. Refuse incomplete states instead of guessing settings. |
 | [markesss](https://github.com/markesss/tapo-ir-hub/commit/12ef7c6) | plugp100 5.2.0 device factory import | Already covered by the upstream three-layout loader. A strict 5.2.0 dependency would break other supported installations. |
 | [markojaadam PR 2](https://github.com/Loadst0ne/tapo-ir-hub/pull/2) and [develop](https://github.com/markojaadam/tapo-ir-hub/commit/dba03bd) | Native integer power, pressed function IDs, Medium, Auto, Dry, Fan Only, temperature recall, vane positions, Mitsubishi MAX, shared and direct transports, tests | Alternative swing labels are selectable. MAX requires one recognized fan table. The original IR profile is never rewritten. Keep CI on main. |
-| [tomatosource](https://github.com/tomatosource/tapo-ir-hub/commit/7c15d79) | Dual boolean power fields, full state on power-up and correct button ID for mode changes from off | The selectable compatibility format avoids retransmission. Their final branch removed its temporary arbitrary child query. This candidate also excludes it. |
+| [tomatosource](https://github.com/tomatosource/tapo-ir-hub/commit/7c15d79) | Dual boolean power fields, full state on power-up and correct button ID for mode changes from off | The selectable compatibility format avoids retransmission. Their final branch removed its temporary arbitrary child query. Version 2.3.0 also excludes it. |
 | [ma11w00d PR 5](https://github.com/Loadst0ne/tapo-ir-hub/pull/5) | Fan Only 3, Dry 4 and matching HA actions with direct-mode observations | One shared mapping covers these values and the other AC contributions. |
 
 Branch tips examined, with abbreviated Git object IDs
@@ -83,7 +83,7 @@ The wizard and companion share one matcher and result view. A tie offers only un
 
 Qualify a shared feature only after both integrations perform the intended action and the receiving side confirms the outcome. The ordinary CI browser fixtures exercise layout and failure handling. Release checks also require the unmodified HAIR build and an isolated Home Assistant environment. Keep the generated test log outside the package.
 
-1. In a development environment with Home Assistant 2026.12.4 and HAIR 1.8.1 dependencies, run the backend test. It uses a temporary configuration, two fake H110s and synthetic IR frames. No server restart or installed-component changes are needed.
+1. In a development environment with Home Assistant 2026.12.4 or 2027.1.0b0 and HAIR 1.8.1 dependencies, run the backend test. It uses a temporary configuration, two fake H110s and synthetic IR frames. No server restart or installed-component changes are needed.
 
    ```sh
    python tests/hair_capture_smoke.py /path/to/HAIR/custom_components > backend.txt
@@ -107,7 +107,7 @@ Qualify a shared feature only after both integrations perform the intended actio
 - An isolated Home Assistant instance built the pinned index and read 75 saved buttons across four remotes on a shared H110. Matching after disconnecting the hub produced a single partial leader, full and partial ties, and a missing profile. No writes or transmissions were needed. The full-index browser fixture narrowed 11 → 6 → 2 → 1 over four synthetic captures.
 - The live production wizard and persistent hardware writes remain untested. On a test device, learn a harmless button, save once, verify the retained name and waveform status, then check the child and existing remotes after a rescan. The physical remote itself can operate appliances during capture.
 - Validate AC behavior separately on compatible equipment. An H110 with only a TV and set-top box cannot prove AC behavior. [Issue 4](https://github.com/Loadst0ne/tapo-ir-hub/issues/4) concerns stored AC preset transmission. No fork establishes a hardware fix for that issue. A hub acknowledgement cannot confirm an appliance response.
-- Older supported Home Assistant releases and physical Mitsubishi MAX behavior still need coverage before a stable release.
+- The paired tests used HAIR 1.8.1 with Home Assistant 2026.12.4 for RC7 and 2027.1.0b0 for 2.3.0. Earlier supported Home Assistant versions and physical Mitsubishi MAX behavior remain unverified.
 
 ## Rollback
 

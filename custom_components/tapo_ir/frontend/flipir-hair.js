@@ -1,6 +1,6 @@
 // A Tapo-owned row in Home Assistant's standard app bar. No floating window.
-import { analyze, copyButton, escape as esc, icon, iconButton, renderMatch, resultStyles } from "./flipir-ui.js?v=2.3.0rc7";
-import { applyNames, compareSaved, planNames, readCatalog } from "./flipir-catalog.js?v=2.3.0rc7";
+import { analyze, copyButton, escape as esc, icon, iconButton, renderMatch, resultStyles } from "./flipir-ui.js?v=2.3.0";
+import { applyNames, compareSaved, planNames, readCatalog } from "./flipir-catalog.js?v=2.3.0";
 
 const tag = "tapo-flipir-hair";
 const onPanel = () => /^\/hair(?:\/|$)/.test(location.pathname);

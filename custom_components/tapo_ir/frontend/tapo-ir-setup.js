@@ -2,7 +2,7 @@
 import {
   analyze, escape as text, icon, iconButton, normalized, renderMatch,
   resultStyles, uniqueNames, validName,
-} from "./flipir-ui.js?v=2.3.0rc7";
+} from "./flipir-ui.js?v=2.3.0";
 const glyph = (name) => `<ha-icon icon="${text(name)}" aria-hidden="true"></ha-icon>`;
 const emptyButton = () => ({ label: "", icon: "", code: null });
 const styles = `

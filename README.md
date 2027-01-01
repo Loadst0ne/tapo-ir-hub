@@ -9,6 +9,8 @@ as the H110. The integration creates native Home Assistant devices and entities
 for each remote, with dashboard tools for everyday control and IR code
 management.
 
+**Upgrading from 2.1.0?** Review the [AC power options](#ac-climate-control) before using your climate controls. Version 2.3.0 defaults to **Native H110**. Choose **Compatibility** to retain the 2.1.0 power format.
+
 ## Features
 
 - Local communication with the hub; no bridge, MQTT broker, or cloud service
@@ -21,7 +23,9 @@ management.
 - Standard `remote` entities with `remote.send_command` support
 - Climate entities for compatible AC profiles
 - Automatic discovery of remotes and buttons
+- [Add Connected Device](#add-a-connected-device-from-the-hub) learns multiple buttons from the hub page
 - [FlipIR Auto-ID](#flipir-auto-id) identifies a remote from learned or saved buttons
+- [Optional HAIR support](#use-a-hub-with-hair) for capture, remote sharing and FlipIR suggestions in Sniffer
 - Verified creation, editing, learning, renaming, and deletion
 - Two dashboard cards:
   - **Tapo IR Control Panel** for managing remotes and IR codes
@@ -253,7 +257,7 @@ AC profiles expose:
 - Auto, Low, Medium and High fan speeds
 - Original Auto and Fixed swing controls or the alternative vane mapping
 
-Each hub's options let you choose **Native H110** (integer power) or **Compatibility** (boolean power and on, as used in 2.1.0). Native is the default in this candidate. Select Compatibility if the AC needs both fields to turn on. Changing mode from off uses the power button identifier. The integration sends one command and never tries a second format automatically.
+Each hub's options let you choose **Native H110** (integer power) or **Compatibility** (boolean power and on, as used in 2.1.0). Native is the default in 2.3.0. Select Compatibility if the AC needs both fields to turn on. Changing mode from off uses the power button identifier. The integration sends one command and never tries a second format automatically.
 
 **Original** swing keeps Auto at 0 and Fixed at 1. **Vane** maps Swing to 0 and Auto to 1. Positions 2–6 depend on the appliance, and position 6 is experimental. MAX is experimental and appears only for AC profiles with the matching Mitsubishi fan table. It sends a transient profile and leaves the stored profile untouched. Choosing a regular speed clears MAX. Start with a supervised test because the hub cannot confirm physical response.
 

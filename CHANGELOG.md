@@ -1,48 +1,27 @@
 # Changelog
 
-## 2.3.0rc7 • Unreleased
+## 2.3.0 - 2027-01-01
 
-- Share FlipIR Auto-ID's profile comparison, confidence indicators and button suggestions between the Tapo wizard and HAIR.
-- Compare saved Sniffer buttons on demand. Review proposed names, keep existing aliases and verify each selected change through HAIR's own catalog.
-- Give FlipIR a dedicated row above HAIR's tabs, with labeled icons and a scrollable review area. Remove the floating card.
-- Add paired checks for capture, naming, Wig import, simulated playback and both interfaces. [Hardware validation remains open](COMPATIBILITY.md#paired-release-checks).
+### Connected devices and FlipIR Auto-ID
 
-## 2.3.0rc6 • Unreleased
+- Open **Visit** on an H110 to create a remote, add buttons to an existing remote and choose icons from Home Assistant. The hub now has transparent artwork at both supported resolutions.
+- Learn several buttons in one session. Tapo verifies the saved keys and reports partial saves. Icon registration can be retried without repeating a capture.
+- Enable **FlipIR Auto-ID** to identify remotes locally using a pinned Flipper-IRDB index. Compare previously saved signals on demand, narrow matching profiles with each distinct button and review suggestions before applying names. Existing aliases and manual edits are preserved.
 
-- Show FlipIR Auto-ID on the HAIR page when HAIR captures a button through a Tapo hub. Reuse the local Flipper-IRDB index and offer the same opt-in setup from the card.
-- Group captures by receiver and HAIR remote. Compare tied profiles, see suggested next buttons and copy names without changing HAIR's labels or saved commands.
-- Keep comparisons in memory for the current admin visit. Clear them on demand or pause the companion while continuing to learn in HAIR.
+### Optional HAIR integration
 
-## 2.3.0rc5 • Unreleased
+- Select the hub's native receiver in HAIR to start a single capture window. Choose its emitter for playback or copy a Tapo remote into the HAIR Wigs library.
+- Compare profiles in the same way in Tapo and HAIR. FlipIR occupies a separate row above HAIR's tabs. **Review names** lets you choose which Sniffer labels to save and verifies each change by reading the catalog again.
+- HAIR needs no patches. Paired tests use simulated hubs with HAIR 1.8.1. Physical reception and playback remain unverified. If you cancel during a **Fix** rearm, check **IR capture** and turn it off if necessary. Each window closes after one signal or 30 seconds.
 
-- Let HAIR open the selected H110's learning mode from the command editor or Sniffer. Each hub advertises its own **IR capture** switch and the time remaining to receive a single signal.
-- Stop on cancellation, a received signal or timeout. Keep the manual Listen button and existing receiver IDs. Leave the Tapo setup wizard's captures private.
+### Hub reliability and AC controls
 
-## 2.3.0rc4 • Unreleased
+- Support first setup on an empty shared H110. Link remote devices to the correct hub even when Home Assistant maintains separate TP-Link and Tapo IR device records.
+- Use the shared TP-Link inventory for background updates, fetch waveforms on demand and verify edits with fresh reads. Improve recovery, paused-entry handling and diagnostics.
+- Add AC modes, fan and vane settings, temperature recall and experimental Mitsubishi MAX support. **Native H110** is the new default power format. Choose **Compatibility** in the hub options for the 2.1.0 boolean power fields.
+- Retain the plugp100 factory fallback for 5.1, 5.2 and 6.x layouts.
 
-- Name the wizard’s remote identification feature **FlipIR Auto-ID**. Existing Flipper-IRDB indexes continue to work without a new download.
-- Add source credits and contributor links at the end of the README.
-
-## 2.3.0rc3 • Unreleased
-
-- Add opt-in local Flipper-IRDB matching to the hub wizard, with an offline index builder.
-- Combine distinct learned buttons and optional saved signals. Show shared codes, partial coverage, profile sources and suggestions for the next button.
-- Allow unnamed drafts while learning and offer individual or bulk names after review. Preserve manual names and saved buttons.
-
-## 2.3.0rc2 • Unreleased
-
-- Choose a new or existing remote first, then learn multiple buttons. Choose device and button icons from the loaded Home Assistant library.
-- Verify all new keys before confirming a new device. Report partial additions and retry icon registration independently.
-- Add native infrared emitters and manually armed receivers, HAIR Wig export and import, and an admin action for replay through a selected emitter. See [HAIR interoperability](COMPATIBILITY.md#hair-interoperability).
-
-## 2.3.0rc1 • Unreleased
-
-- Bundle transparent H110 icons and add an admin-only **Visit** page for learning a remote directly from a hub.
-- Support first setup on an empty shared H110. Scope capture cancellation to one session, handle paused entries, and link learned remotes to the correct IR device in split Home Assistant registries.
-- Use passive shared inventory updates and explicit fresh transaction reads. Retrieve stored pulses on demand with bounded pagination, caching and forced verification for edits.
-- Add local command diagnostics, parent failure tracking and delayed recovery warnings.
-- Combine AC mode, fan, vane, button identifier and transient Mitsubishi profile support. Review [power and swing settings](README.md#ac-climate-control) before upgrading.
-- Preserve the plugp100 factory fallback for 5.1, 5.2 and 6.x layouts.
+See the [setup guide](README.md#add-a-connected-device-from-the-hub), [AC options](README.md#ac-climate-control) and [compatibility notes](COMPATIBILITY.md#hair-interoperability).
 
 ## 2.1.0 - 2026-09-05
 
